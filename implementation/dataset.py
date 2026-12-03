@@ -88,22 +88,98 @@ def load_mnist_all(dataset_dir: str = "Dataset"):
     return all_images, all_labels
 
 
+class CIFARTensorDataset(Dataset):
+    """Custom PyTorch Dataset for CIFAR-10 tensors."""
+    def __init__(self, images: torch.Tensor, labels: torch.Tensor):
+        # images: (N, 3, 32, 32) or (N, 32, 32, 3) in uint8 or float
+        if images.ndim == 4 and images.shape[-1] == 3:
+            images = images.permute(0, 3, 1, 2)
+
+        if images.dtype != torch.float32:
+            images = images.float() / 255.0
+
+        # Standard CIFAR-10 channel normalization
+        mean = torch.tensor([0.4914, 0.4822, 0.4465], dtype=torch.float32).view(1, 3, 1, 1)
+        std = torch.tensor([0.2470, 0.2435, 0.2616], dtype=torch.float32).view(1, 3, 1, 1)
+        self.images = (images - mean) / std
+        self.labels = labels.long()
+
+    def __len__(self):
+        return len(self.labels)
+
+    def __getitem__(self, idx):
+        return self.images[idx], self.labels[idx]
+
+
+def _resolve_cifar_batches_dir(dataset_dir: str = "Dataset"):
+    """Finds cifar-10-batches-py directory under common Dataset layouts."""
+    candidates = [
+        dataset_dir,
+        os.path.join(dataset_dir, "cifar-10-batches-py"),
+        os.path.join(dataset_dir, "cifar"),
+        os.path.join(dataset_dir, "cifar", "cifar-10-batches-py"),
+        os.path.join(dataset_dir, "cifar", "cifar-10-python", "cifar-10-batches-py"),
+    ]
+    for cand in candidates:
+        if os.path.exists(os.path.join(cand, "data_batch_1")) and os.path.exists(os.path.join(cand, "test_batch")):
+            return cand
+    return None
+
+
+def load_cifar10_all(dataset_dir: str = "Dataset"):
+    """
+    Loads all 60,000 CIFAR-10 images and labels (50,000 train + 10,000 test).
+    Reads local cifar-10-batches-py files if present, or falls back to torchvision download.
+    Returns:
+        all_images: torch.Tensor of shape (60000, 3, 32, 32), dtype uint8
+        all_labels: torch.Tensor of shape (60000,), dtype int64
+    """
+    import pickle
+
+    batches_dir = _resolve_cifar_batches_dir(dataset_dir)
+    if batches_dir is not None:
+        img_chunks = []
+        lbl_chunks = []
+        batch_files = [f"data_batch_{i}" for i in range(1, 6)] + ["test_batch"]
+        for fname in batch_files:
+            with open(os.path.join(batches_dir, fname), "rb") as f:
+                batch = pickle.load(f, encoding="bytes")
+            imgs = batch[b"data"].reshape(-1, 3, 32, 32)
+            lbls = np.array(batch[b"labels"], dtype=np.int64)
+            img_chunks.append(torch.from_numpy(imgs))
+            lbl_chunks.append(torch.from_numpy(lbls))
+        return torch.cat(img_chunks, dim=0), torch.cat(lbl_chunks, dim=0)
+
+    from torchvision.datasets import CIFAR10
+    train_ds = CIFAR10(root=os.path.join(dataset_dir, "cifar"), train=True, download=True)
+    test_ds = CIFAR10(root=os.path.join(dataset_dir, "cifar"), train=False, download=True)
+    all_images = torch.cat([
+        torch.from_numpy(train_ds.data).permute(0, 3, 1, 2),
+        torch.from_numpy(test_ds.data).permute(0, 3, 1, 2),
+    ], dim=0)
+    all_labels = torch.cat([
+        torch.tensor(train_ds.targets, dtype=torch.long),
+        torch.tensor(test_ds.targets, dtype=torch.long),
+    ], dim=0)
+    return all_images, all_labels
+
+
 def split_70_15_15(images: torch.Tensor, labels: torch.Tensor, seed: int = 42):
     """
-    Splits 70,000 total samples into:
-      - 70% Train: 49,000 samples
-      - 15% Validation: 10,500 samples
-      - 15% Test: 10,500 samples
+    Splits the full dataset (e.g., 70,000 MNIST or 60,000 CIFAR-10) into:
+      - 70% Train (49,000 MNIST / 42,000 CIFAR-10)
+      - 15% Validation (10,500 MNIST / 9,000 CIFAR-10)
+      - 15% Test (10,500 MNIST / 9,000 CIFAR-10)
     Uses stratified sampling to preserve class distribution across splits.
     """
     num_samples = len(labels)
-    assert num_samples == 70000, f"Expected 70,000 samples, found {num_samples}"
+    assert num_samples > 0, "Dataset cannot be empty"
 
     rng = np.random.default_rng(seed)
 
-    target_train = 49000
-    target_val = 10500
-    target_test = 10500
+    target_train = int(round(num_samples * 0.70))
+    target_val = int(round(num_samples * 0.15))
+    target_test = num_samples - target_train - target_val
 
     classes = torch.unique(labels).numpy()
     train_indices = []
@@ -320,8 +396,10 @@ def partition_non_iid_shards(
     return client_datasets, shard_assignments
 
 
-def get_federated_mnist_dataloaders(
-    dataset_dir: str = "Dataset",
+def _build_federated_dataloaders(
+    all_images: torch.Tensor,
+    all_labels: torch.Tensor,
+    dataset_cls,
     num_clients: int = 50,
     batch_size: int = 32,
     seed: int = 42,
@@ -329,24 +407,7 @@ def get_federated_mnist_dataloaders(
     alpha: float = 0.1,
     classes_per_client: int = 2,
 ):
-    """
-    High-level factory function that loads MNIST, performs the 70-15-15 split,
-    creates I.I.D or Non-I.I.D partitions for all 50 clients, and returns client DataLoaders.
-
-    Args:
-        dataset_dir: Path to Dataset directory (or Dataset/mnist).
-        num_clients: Number of clients (default 50).
-        batch_size: Mini-batch size.
-        seed: Random seed.
-        partition_type: 'iid', 'dirichlet' (or 'non_iid'), or 'shards'.
-        alpha: Dirichlet concentration parameter (used when partition_type='dirichlet').
-        classes_per_client: Shards per client (used when partition_type='shards').
-
-    Returns:
-        client_loaders: dict mapping client_id (0..49) to {'train', 'val', 'test'} DataLoaders
-        global_loaders: dict containing {'val', 'test'} DataLoaders
-    """
-    all_images, all_labels = load_mnist_all(dataset_dir)
+    """Shared pipeline that splits 70-15-15, partitions across clients, and builds DataLoaders."""
     splits = split_70_15_15(all_images, all_labels, seed=seed)
 
     ptype = partition_type.lower()
@@ -386,9 +447,9 @@ def get_federated_mnist_dataloaders(
 
     client_loaders = {}
     for cid in range(num_clients):
-        train_ds = MNISTTensorDataset(*train_partitions[cid])
-        val_ds = MNISTTensorDataset(*val_partitions[cid])
-        test_ds = MNISTTensorDataset(*test_partitions[cid])
+        train_ds = dataset_cls(*train_partitions[cid])
+        val_ds = dataset_cls(*val_partitions[cid])
+        test_ds = dataset_cls(*test_partitions[cid])
 
         client_loaders[cid] = {
             "train": DataLoader(train_ds, batch_size=batch_size, shuffle=True),
@@ -396,8 +457,8 @@ def get_federated_mnist_dataloaders(
             "test": DataLoader(test_ds, batch_size=batch_size, shuffle=False),
         }
 
-    global_val_ds = MNISTTensorDataset(*splits["val"])
-    global_test_ds = MNISTTensorDataset(*splits["test"])
+    global_val_ds = dataset_cls(*splits["val"])
+    global_test_ds = dataset_cls(*splits["test"])
 
     global_loaders = {
         "val": DataLoader(global_val_ds, batch_size=batch_size * 2, shuffle=False),
@@ -405,3 +466,87 @@ def get_federated_mnist_dataloaders(
     }
 
     return client_loaders, global_loaders
+
+
+def get_federated_mnist_dataloaders(
+    dataset_dir: str = "Dataset",
+    num_clients: int = 50,
+    batch_size: int = 32,
+    seed: int = 42,
+    partition_type: str = "iid",
+    alpha: float = 0.1,
+    classes_per_client: int = 2,
+):
+    """Loads MNIST (70,000 samples), performs 70-15-15 split, and returns client & global DataLoaders."""
+    all_images, all_labels = load_mnist_all(dataset_dir)
+    return _build_federated_dataloaders(
+        all_images=all_images,
+        all_labels=all_labels,
+        dataset_cls=MNISTTensorDataset,
+        num_clients=num_clients,
+        batch_size=batch_size,
+        seed=seed,
+        partition_type=partition_type,
+        alpha=alpha,
+        classes_per_client=classes_per_client,
+    )
+
+
+def get_federated_cifar10_dataloaders(
+    dataset_dir: str = "Dataset",
+    num_clients: int = 50,
+    batch_size: int = 32,
+    seed: int = 42,
+    partition_type: str = "iid",
+    alpha: float = 0.1,
+    classes_per_client: int = 2,
+):
+    """Loads CIFAR-10 (60,000 samples), performs 70-15-15 split, and returns client & global DataLoaders."""
+    all_images, all_labels = load_cifar10_all(dataset_dir)
+    return _build_federated_dataloaders(
+        all_images=all_images,
+        all_labels=all_labels,
+        dataset_cls=CIFARTensorDataset,
+        num_clients=num_clients,
+        batch_size=batch_size,
+        seed=seed,
+        partition_type=partition_type,
+        alpha=alpha,
+        classes_per_client=classes_per_client,
+    )
+
+
+def get_federated_dataloaders(
+    dataset_name: str = "mnist",
+    dataset_dir: str = "Dataset",
+    num_clients: int = 50,
+    batch_size: int = 32,
+    seed: int = 42,
+    partition_type: str = "iid",
+    alpha: float = 0.1,
+    classes_per_client: int = 2,
+):
+    """Unified dataloader factory supporting 'mnist' and 'cifar10'/'cifar'."""
+    name = dataset_name.lower()
+    if name == "mnist":
+        return get_federated_mnist_dataloaders(
+            dataset_dir=dataset_dir,
+            num_clients=num_clients,
+            batch_size=batch_size,
+            seed=seed,
+            partition_type=partition_type,
+            alpha=alpha,
+            classes_per_client=classes_per_client,
+        )
+    elif name in ("cifar", "cifar10"):
+        return get_federated_cifar10_dataloaders(
+            dataset_dir=dataset_dir,
+            num_clients=num_clients,
+            batch_size=batch_size,
+            seed=seed,
+            partition_type=partition_type,
+            alpha=alpha,
+            classes_per_client=classes_per_client,
+        )
+    else:
+        raise ValueError(f"Unsupported dataset '{dataset_name}'. Choose 'mnist' or 'cifar10'.")

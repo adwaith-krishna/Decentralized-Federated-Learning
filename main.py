@@ -29,7 +29,7 @@ PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from implementation.dataset import get_federated_mnist_dataloaders
+from implementation.dataset import get_federated_dataloaders
 from implementation.client import Client
 from implementation.model import TwoLayerCNN
 from implementation.topology import DynamicTopology
@@ -39,7 +39,14 @@ from implementation.aggregation import decentralized_fedavg
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Decentralized Federated Learning on MNIST")
+    parser = argparse.ArgumentParser(description="Decentralized Federated Learning on MNIST / CIFAR-10")
+    parser.add_argument(
+        "--dataset",
+        type=str,
+        default="mnist",
+        choices=["mnist", "cifar10", "cifar"],
+        help="Dataset to use: 'mnist' or 'cifar10' ('cifar')"
+    )
     parser.add_argument(
         "--partition",
         type=str,
@@ -62,9 +69,9 @@ def parse_args():
     return parser.parse_args()
 
 
-def evaluate_global_weights(weights, data_loader, device):
+def evaluate_global_weights(weights, data_loader, device, in_channels: int = 1, image_size: int = 28):
     """Evaluates a consensus state_dict on a global DataLoader."""
-    model = TwoLayerCNN(num_classes=10).to(device)
+    model = TwoLayerCNN(num_classes=10, in_channels=in_channels, image_size=image_size).to(device)
     model.load_state_dict({k: v.to(device) for k, v in weights.items()})
     model.eval()
     criterion = torch.nn.CrossEntropyLoss()
@@ -88,17 +95,28 @@ def evaluate_global_weights(weights, data_loader, device):
 
 def main():
     args = parse_args()
+    dataset_key = "cifar" if args.dataset in ("cifar", "cifar10") else "mnist"
+    dataset_label = "CIFAR-10" if dataset_key == "cifar" else "MNIST"
+    in_channels = 3 if dataset_key == "cifar" else 1
+    image_size = 32 if dataset_key == "cifar" else 28
+
     is_iid = args.partition == "iid"
     mode_folder = "iid" if is_iid else "non_iid"
 
     if args.max_rounds is None:
-        args.max_rounds = 25 if is_iid else 40
+        if dataset_key == "cifar":
+            args.max_rounds = 40 if is_iid else 60
+        else:
+            args.max_rounds = 25 if is_iid else 40
     if args.patience is None:
-        args.patience = 4 if is_iid else 6
+        if dataset_key == "cifar":
+            args.patience = 6
+        else:
+            args.patience = 4 if is_iid else 6
     if args.results_dir is None:
-        args.results_dir = os.path.join("results", "mnist", mode_folder)
+        args.results_dir = os.path.join("results", dataset_key, mode_folder)
     if args.checkpoint is None:
-        args.checkpoint = os.path.join("checkpoints", "mnist", mode_folder, "best_decentralized_model.pt")
+        args.checkpoint = os.path.join("checkpoints", dataset_key, mode_folder, "best_decentralized_model.pt")
 
     if args.partition == "iid":
         dist_desc = "70% Train, 15% Val, 15% Test (I.I.D.)"
@@ -108,8 +126,9 @@ def main():
         dist_desc = f"70% Train, 15% Val, 15% Test (Non-I.I.D. Shards={args.classes_per_client}/client)"
 
     print("=" * 78)
-    print("      DECENTRALIZED FEDERATED LEARNING - MNIST EXPERIMENT")
+    print(f"      DECENTRALIZED FEDERATED LEARNING - {dataset_label} EXPERIMENT")
     print("=" * 78)
+    print(f"Dataset           : {dataset_label} ({in_channels}x{image_size}x{image_size})")
     print(f"Clients           : {args.num_clients}")
     print(f"Dataset Split     : {dist_desc}")
     print(f"Dynamic Neighbors : k = {args.neighbors} (changes every iteration)")
@@ -124,8 +143,9 @@ def main():
     print(f"\n[1/5] Hardware setup: execution device = {device}")
 
     # 1. Load Data
-    print(f"[2/5] Loading MNIST and partitioning across {args.num_clients} clients ({args.partition})...")
-    client_loaders, global_loaders = get_federated_mnist_dataloaders(
+    print(f"[2/5] Loading {dataset_label} and partitioning across {args.num_clients} clients ({args.partition})...")
+    client_loaders, global_loaders = get_federated_dataloaders(
+        dataset_name=dataset_key,
         dataset_dir="Dataset",
         num_clients=args.num_clients,
         batch_size=args.batch_size,
@@ -148,7 +168,9 @@ def main():
             val_loader=client_loaders[cid]["val"],
             test_loader=client_loaders[cid]["test"],
             device=device,
-            lr=args.lr
+            lr=args.lr,
+            in_channels=in_channels,
+            image_size=image_size
         )
 
     # 3. Setup Dynamic Topology, Parallel Engine, and Early Stopping
@@ -175,6 +197,7 @@ def main():
     print("-" * 88)
 
     history = {
+        "dataset": dataset_key,
         "partition": args.partition,
         "alpha": args.alpha if args.partition == "dirichlet" else None,
         "classes_per_client": args.classes_per_client if args.partition == "shards" else None,
@@ -208,7 +231,8 @@ def main():
                 sample_counts=sample_counts
             )
             global_val_loss, global_val_acc = evaluate_global_weights(
-                consensus_weights, global_loaders["val"], device
+                consensus_weights, global_loaders["val"], device,
+                in_channels=in_channels, image_size=image_size
             )
             del current_round_weights
             gc.collect()
@@ -257,21 +281,24 @@ def main():
     avg_test_loss = sum(r[0] for r in test_results.values()) / args.num_clients
     avg_test_acc = sum(r[1] for r in test_results.values()) / args.num_clients
     global_test_loss, global_test_acc = evaluate_global_weights(
-        best_weights, global_loaders["test"], device
+        best_weights, global_loaders["test"], device,
+        in_channels=in_channels, image_size=image_size
     )
 
+    total_test_samples = len(global_loaders["test"].dataset)
     print("=" * 78)
     print("                  FINAL TEST EVALUATION RESULTS")
     print("=" * 78)
+    print(f"Dataset                 : {dataset_label}")
     print(f"Partition Setup         : {args.partition.upper()}")
     print(f"Best Model Round        : Round {early_stopping.best_round + 1}")
     print(f"Best Monitored Val Acc  : {early_stopping.best_score * 100:.2f}%")
     print(f"Avg Client Test Accuracy: {avg_test_acc * 100:.2f}% (Loss: {avg_test_loss:.4f})")
-    print(f"Global Test Accuracy    : {global_test_acc * 100:.2f}% (Loss: {global_test_loss:.4f}) on 10,500 samples")
+    print(f"Global Test Accuracy    : {global_test_acc * 100:.2f}% (Loss: {global_test_loss:.4f}) on {total_test_samples:,} samples")
     print(f"Best Model Saved To     : {early_stopping.checkpoint_path}")
     print("=" * 78)
 
-    # 5. Save History & Plot Curves into results/mnist/{iid,non_iid}
+    # 5. Save History & Plot Curves into results/<dataset>/{iid,non_iid}
     os.makedirs(args.results_dir, exist_ok=True)
     history_path = os.path.join(args.results_dir, "training_history.json")
     with open(history_path, "w") as f:
@@ -285,7 +312,7 @@ def main():
     plt.plot(history["round"], history["val_loss"], label="Local Val Loss", marker="s")
     plt.plot(history["round"], history["global_val_loss"], label="Global Val Loss", marker="^")
     plt.axvline(x=early_stopping.best_round, color="r", linestyle="--", label=f"Best Round ({early_stopping.best_round+1})")
-    plt.title(f"MNIST ({args.partition.upper()}) Loss")
+    plt.title(f"{dataset_label} ({args.partition.upper()}) Loss")
     plt.xlabel("Round")
     plt.ylabel("Loss")
     plt.grid(True, alpha=0.3)
@@ -297,7 +324,7 @@ def main():
     plt.plot(history["round"], [a * 100 for a in history["val_acc"]], label="Local Val Acc", marker="s")
     plt.plot(history["round"], [a * 100 for a in history["global_val_acc"]], label="Global Val Acc", marker="^")
     plt.axvline(x=early_stopping.best_round, color="r", linestyle="--", label=f"Best Round ({early_stopping.best_round+1})")
-    plt.title(f"MNIST ({args.partition.upper()}) Accuracy (%)")
+    plt.title(f"{dataset_label} ({args.partition.upper()}) Accuracy (%)")
     plt.xlabel("Round")
     plt.ylabel("Accuracy (%)")
     plt.grid(True, alpha=0.3)
