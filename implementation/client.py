@@ -23,7 +23,9 @@ class Client:
         device: Optional[torch.device] = None,
         lr: float = 0.01,
         momentum: float = 0.9,
-        weight_decay: float = 1e-4
+        weight_decay: float = 1e-4,
+        in_channels: int = 1,
+        image_size: int = 28
     ):
         self.client_id = client_id
         self.train_loader = train_loader
@@ -31,7 +33,11 @@ class Client:
         self.test_loader = test_loader
         self.device = device if device is not None else torch.device("cuda" if torch.cuda.is_available() else "cpu")
         
-        self.model = TwoLayerCNN(num_classes=10).to(self.device)
+        self.model = TwoLayerCNN(
+            num_classes=10,
+            in_channels=in_channels,
+            image_size=image_size
+        ).to(self.device)
         self.criterion = nn.CrossEntropyLoss()
         self.lr = lr
         self.momentum = momentum

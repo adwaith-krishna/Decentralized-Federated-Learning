@@ -1,6 +1,7 @@
 """
 Evaluation & Inference script for the saved best decentralized model.
 Evaluates the checkpoint on the 15% test dataset without retraining.
+Supports both MNIST and CIFAR-10 checkpoints.
 """
 
 import os
@@ -13,17 +14,22 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from implementation.model import TwoLayerCNN
-from implementation.dataset import get_federated_mnist_dataloaders
+from implementation.dataset import get_federated_dataloaders
 
 
-def evaluate_saved_model(checkpoint_path: str):
+def evaluate_saved_model(checkpoint_path: str, dataset_name: str = "mnist"):
     if not os.path.exists(checkpoint_path):
         print(f"Error: Model checkpoint not found at {checkpoint_path}")
         return
 
+    dataset_key = "cifar" if dataset_name in ("cifar", "cifar10") else "mnist"
+    dataset_label = "CIFAR-10" if dataset_key == "cifar" else "MNIST"
+    in_channels = 3 if dataset_key == "cifar" else 1
+    image_size = 32 if dataset_key == "cifar" else 28
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print("=" * 65)
-    print("EVALUATING TRAINED DECENTRALIZED MODEL ON TEST DATASET")
+    print(f"EVALUATING TRAINED {dataset_label} DECENTRALIZED MODEL")
     print(f"Device: {device}")
     print(f"Loading checkpoint from: {checkpoint_path}")
     print("=" * 65)
@@ -43,19 +49,20 @@ def evaluate_saved_model(checkpoint_path: str):
     print(f"  ✓ Checkpoint validation accuracy: {best_val_acc}")
 
     # 2. Instantiate Model and Load Weights
-    model = TwoLayerCNN(num_classes=10).to(device)
+    model = TwoLayerCNN(num_classes=10, in_channels=in_channels, image_size=image_size).to(device)
     model.load_state_dict(state_dict)
     model.eval()
 
     # 3. Load 15% Global Test Dataset
-    print("\n[Loading Test Partition (10,500 samples)...]")
-    _, global_loaders = get_federated_mnist_dataloaders(
+    _, global_loaders = get_federated_dataloaders(
+        dataset_name=dataset_key,
         dataset_dir="Dataset",
         num_clients=50,
         batch_size=64,
         seed=42
     )
     test_loader = global_loaders["test"]
+    print(f"\n[Loaded {dataset_label} Test Partition ({len(test_loader.dataset):,} samples)...]")
 
     # 4. Evaluate
     criterion = torch.nn.CrossEntropyLoss()
@@ -88,14 +95,16 @@ def evaluate_saved_model(checkpoint_path: str):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Evaluate saved Decentralized FL checkpoint")
+    parser.add_argument("--dataset", type=str, default="mnist", choices=["mnist", "cifar10", "cifar"])
     parser.add_argument("--partition", type=str, default="iid", choices=["iid", "non_iid"])
     parser.add_argument("--checkpoint", type=str, default=None, help="Explicit checkpoint path")
     args = parser.parse_args()
 
+    dataset_key = "cifar" if args.dataset in ("cifar", "cifar10") else "mnist"
     ckpt = args.checkpoint
     if ckpt is None:
-        ckpt = os.path.join("checkpoints", "mnist", args.partition, "best_decentralized_model.pt")
-        if not os.path.exists(ckpt) and args.partition == "iid":
+        ckpt = os.path.join("checkpoints", dataset_key, args.partition, "best_decentralized_model.pt")
+        if not os.path.exists(ckpt) and dataset_key == "mnist" and args.partition == "iid":
             ckpt = "checkpoints/best_decentralized_model.pt"
 
-    evaluate_saved_model(ckpt)
+    evaluate_saved_model(ckpt, dataset_name=dataset_key)
