@@ -40,9 +40,16 @@ venv.bak/
 !.env.example
 
 # PyTorch & Model Checkpoints
-# Allow tracking the final best model checkpoint (~200KB)
+# Allow tracking the final best model checkpoints (~200KB)
 checkpoints/*
 !checkpoints/best_decentralized_model.pt
+!checkpoints/mnist/
+checkpoints/mnist/*/*
+!checkpoints/mnist/iid/best_decentralized_model.pt
+!checkpoints/mnist/non_iid/best_decentralized_model.pt
+
+# Datasets (downloaded automatically if missing)
+Dataset/
 
 # Logs & temporary run files
 *.log

@@ -54,8 +54,15 @@ def _read_idx_file(filepath: str) -> torch.Tensor:
 def load_mnist_all(dataset_dir: str = "Dataset"):
     """
     Loads all 70,000 MNIST images and labels from the Dataset directory.
+    Supports files located directly in `dataset_dir` or inside a `mnist` subfolder.
     Combines 60,000 training and 10,000 test samples.
     """
+    mnist_subdir = os.path.join(dataset_dir, "mnist")
+    if not os.path.exists(os.path.join(dataset_dir, "train-images.idx3-ubyte")) and os.path.exists(
+        os.path.join(mnist_subdir, "train-images.idx3-ubyte")
+    ):
+        dataset_dir = mnist_subdir
+
     train_img_path = os.path.join(dataset_dir, "train-images.idx3-ubyte")
     train_lbl_path = os.path.join(dataset_dir, "train-labels.idx1-ubyte")
     test_img_path = os.path.join(dataset_dir, "t10k-images.idx3-ubyte")
@@ -63,7 +70,12 @@ def load_mnist_all(dataset_dir: str = "Dataset"):
 
     for p in [train_img_path, train_lbl_path, test_img_path, test_lbl_path]:
         if not os.path.exists(p):
-            raise FileNotFoundError(f"Required MNIST file not found at: {p}")
+            from torchvision.datasets import MNIST
+            train_ds = MNIST(root=dataset_dir, train=True, download=True)
+            test_ds = MNIST(root=dataset_dir, train=False, download=True)
+            all_images = torch.cat([train_ds.data, test_ds.data], dim=0)
+            all_labels = torch.cat([train_ds.targets, test_ds.targets], dim=0)
+            return all_images, all_labels
 
     train_imgs = _read_idx_file(train_img_path)
     train_lbls = _read_idx_file(train_lbl_path)
@@ -180,35 +192,197 @@ def partition_iid(images: torch.Tensor, labels: torch.Tensor, num_clients: int =
     return client_datasets
 
 
+def partition_non_iid_dirichlet(
+    images: torch.Tensor,
+    labels: torch.Tensor,
+    num_clients: int = 50,
+    alpha: float = 0.1,
+    seed: int = 42,
+    min_samples_per_client: int = 10,
+    class_proportions: np.ndarray = None,
+):
+    """
+    Partitions data across num_clients in a Non-I.I.D. manner using a Dirichlet distribution Dir(alpha).
+    Smaller alpha produces stronger label skew across clients; larger alpha approaches I.I.D.
+
+    Args:
+        images: Image tensor (N, ...).
+        labels: Label tensor (N,).
+        num_clients: Number of decentralized clients.
+        alpha: Dirichlet concentration parameter.
+        seed: Random seed.
+        min_samples_per_client: Minimum samples guaranteed per client.
+        class_proportions: Optional precomputed (num_classes, num_clients) probability matrix
+            so val/test splits match the train label skew per client.
+
+    Returns:
+        client_datasets: Dict[cid, (images, labels)]
+        proportions: (num_classes, num_clients) numpy array of class allocation proportions.
+    """
+    rng = np.random.default_rng(seed)
+    classes = np.sort(torch.unique(labels).numpy())
+    num_classes = len(classes)
+
+    if class_proportions is not None:
+        proportions = class_proportions
+        client_indices = [[] for _ in range(num_clients)]
+        for c_idx_pos, c in enumerate(classes):
+            c_indices = (labels == c).nonzero(as_tuple=True)[0].numpy()
+            rng.shuffle(c_indices)
+            probs = proportions[c_idx_pos]
+            probs = probs / probs.sum()
+            split_points = (np.cumsum(probs)[:-1] * len(c_indices)).astype(int)
+            shards = np.split(c_indices, split_points)
+            for cid in range(num_clients):
+                client_indices[cid].extend(shards[cid].tolist())
+    else:
+        min_size = 0
+        attempts = 0
+        proportions = None
+        client_indices = None
+
+        while min_size < min_samples_per_client and attempts < 500:
+            attempts += 1
+            client_indices = [[] for _ in range(num_clients)]
+            proportions = np.zeros((num_classes, num_clients), dtype=np.float64)
+
+            for c_idx_pos, c in enumerate(classes):
+                c_indices = (labels == c).nonzero(as_tuple=True)[0].numpy()
+                rng.shuffle(c_indices)
+                p = rng.dirichlet(np.repeat(alpha, num_clients))
+                proportions[c_idx_pos] = p
+                split_points = (np.cumsum(p)[:-1] * len(c_indices)).astype(int)
+                shards = np.split(c_indices, split_points)
+                for cid in range(num_clients):
+                    client_indices[cid].extend(shards[cid].tolist())
+
+            min_size = min(len(idx_list) for idx_list in client_indices)
+
+    # Ensure every client meets the minimum sample count (e.g. >=1 for val/test, >=16 for train)
+    for cid in range(num_clients):
+        while len(client_indices[cid]) < min_samples_per_client:
+            largest_cid = max(range(num_clients), key=lambda k: len(client_indices[k]))
+            if len(client_indices[largest_cid]) <= min_samples_per_client:
+                break
+            client_indices[cid].append(client_indices[largest_cid].pop())
+
+    client_datasets = {}
+    for cid in range(num_clients):
+        c_idx = np.array(client_indices[cid], dtype=np.int64)
+        rng.shuffle(c_idx)
+        client_datasets[cid] = (images[c_idx], labels[c_idx])
+
+    return client_datasets, proportions
+
+
+def partition_non_iid_shards(
+    images: torch.Tensor,
+    labels: torch.Tensor,
+    num_clients: int = 50,
+    classes_per_client: int = 2,
+    seed: int = 42,
+    shard_assignments: np.ndarray = None,
+):
+    """
+    Pathological Non-I.I.D. partitioning via label-sorted shards.
+    Sorts samples by digit label, divides into (num_clients * classes_per_client) equal shards,
+    and assigns `classes_per_client` shards to each client.
+
+    Returns:
+        client_datasets: Dict[cid, (images, labels)]
+        assignments: (num_clients, classes_per_client) array of assigned shard IDs.
+    """
+    rng = np.random.default_rng(seed)
+    num_samples = len(labels)
+    num_shards = num_clients * classes_per_client
+    assert num_samples % num_shards == 0, f"{num_samples} not divisible by {num_shards} shards"
+    shard_size = num_samples // num_shards
+
+    # Sort indices stably by class label so shards contain pure/dominant digits
+    sorted_indices = torch.argsort(labels, stable=True).numpy()
+
+    if shard_assignments is None:
+        shard_ids = np.arange(num_shards)
+        rng.shuffle(shard_ids)
+        shard_assignments = shard_ids.reshape(num_clients, classes_per_client)
+
+    client_datasets = {}
+    for cid in range(num_clients):
+        c_idx_parts = []
+        for s_id in shard_assignments[cid]:
+            start = s_id * shard_size
+            end = start + shard_size
+            c_idx_parts.append(sorted_indices[start:end])
+        c_idx = np.concatenate(c_idx_parts)
+        rng.shuffle(c_idx)
+        client_datasets[cid] = (images[c_idx], labels[c_idx])
+
+    return client_datasets, shard_assignments
+
+
 def get_federated_mnist_dataloaders(
     dataset_dir: str = "Dataset",
     num_clients: int = 50,
     batch_size: int = 32,
-    seed: int = 42
+    seed: int = 42,
+    partition_type: str = "iid",
+    alpha: float = 0.1,
+    classes_per_client: int = 2,
 ):
     """
     High-level factory function that loads MNIST, performs the 70-15-15 split,
-    creates I.I.D partitions for all 50 clients, and returns client DataLoaders.
-    
+    creates I.I.D or Non-I.I.D partitions for all 50 clients, and returns client DataLoaders.
+
+    Args:
+        dataset_dir: Path to Dataset directory (or Dataset/mnist).
+        num_clients: Number of clients (default 50).
+        batch_size: Mini-batch size.
+        seed: Random seed.
+        partition_type: 'iid', 'dirichlet' (or 'non_iid'), or 'shards'.
+        alpha: Dirichlet concentration parameter (used when partition_type='dirichlet').
+        classes_per_client: Shards per client (used when partition_type='shards').
+
     Returns:
-        client_loaders: dict mapping client_id (0..49) to:
-            {
-                'train': DataLoader,
-                'val': DataLoader,
-                'test': DataLoader
-            }
-        global_loaders: dict containing:
-            {
-                'val': DataLoader,
-                'test': DataLoader
-            }
+        client_loaders: dict mapping client_id (0..49) to {'train', 'val', 'test'} DataLoaders
+        global_loaders: dict containing {'val', 'test'} DataLoaders
     """
     all_images, all_labels = load_mnist_all(dataset_dir)
     splits = split_70_15_15(all_images, all_labels, seed=seed)
 
-    train_partitions = partition_iid(splits["train"][0], splits["train"][1], num_clients, seed=seed)
-    val_partitions = partition_iid(splits["val"][0], splits["val"][1], num_clients, seed=seed + 1)
-    test_partitions = partition_iid(splits["test"][0], splits["test"][1], num_clients, seed=seed + 2)
+    ptype = partition_type.lower()
+    if ptype == "non_iid":
+        ptype = "dirichlet"
+
+    if ptype == "iid":
+        train_partitions = partition_iid(splits["train"][0], splits["train"][1], num_clients, seed=seed)
+        val_partitions = partition_iid(splits["val"][0], splits["val"][1], num_clients, seed=seed + 1)
+        test_partitions = partition_iid(splits["test"][0], splits["test"][1], num_clients, seed=seed + 2)
+    elif ptype == "dirichlet":
+        train_partitions, props = partition_non_iid_dirichlet(
+            splits["train"][0], splits["train"][1], num_clients, alpha=alpha, seed=seed, min_samples_per_client=16
+        )
+        val_partitions, _ = partition_non_iid_dirichlet(
+            splits["val"][0], splits["val"][1], num_clients, alpha=alpha, seed=seed + 1,
+            min_samples_per_client=1, class_proportions=props
+        )
+        test_partitions, _ = partition_non_iid_dirichlet(
+            splits["test"][0], splits["test"][1], num_clients, alpha=alpha, seed=seed + 2,
+            min_samples_per_client=1, class_proportions=props
+        )
+    elif ptype == "shards":
+        train_partitions, assignments = partition_non_iid_shards(
+            splits["train"][0], splits["train"][1], num_clients, classes_per_client=classes_per_client, seed=seed
+        )
+        val_partitions, _ = partition_non_iid_shards(
+            splits["val"][0], splits["val"][1], num_clients, classes_per_client=classes_per_client,
+            seed=seed + 1, shard_assignments=assignments
+        )
+        test_partitions, _ = partition_non_iid_shards(
+            splits["test"][0], splits["test"][1], num_clients, classes_per_client=classes_per_client,
+            seed=seed + 2, shard_assignments=assignments
+        )
+    else:
+        raise ValueError(f"Unsupported partition_type '{partition_type}'. Choose 'iid', 'dirichlet', or 'shards'.")
 
     client_loaders = {}
     for cid in range(num_clients):
