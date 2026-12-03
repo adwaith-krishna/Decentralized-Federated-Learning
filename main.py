@@ -37,6 +37,7 @@ from implementation.topology import DynamicTopology
 from implementation.engine import ParallelDecentralizedEngine
 from implementation.early_stopping import EarlyStopping
 from implementation.aggregation import decentralized_fedavg
+from implementation.attacks import select_malicious_clients, poison_client_train_loaders
 
 
 def parse_args():
@@ -67,6 +68,16 @@ def parse_args():
     parser.add_argument("--min_delta", type=float, default=0.002, help="Early stopping minimum delta")
     parser.add_argument("--checkpoint", type=str, default=None, help="Checkpoint save path (auto-set by partition if omitted)")
     parser.add_argument("--results_dir", type=str, default=None, help="Results folder (auto-set under results/mnist/ if omitted)")
+    parser.add_argument(
+        "--attack",
+        type=str,
+        default="none",
+        choices=["none", "label_flipping"],
+        help="Adversarial attack to apply during training ('none' or 'label_flipping')"
+    )
+    parser.add_argument("--malicious_ratio", type=float, default=0.2, help="Fraction of malicious clients (default: 0.2 = 10/50)")
+    parser.add_argument("--flip_mode", type=str, default="symmetric", choices=["symmetric", "targeted"], help="Label flip strategy")
+    parser.add_argument("--attack_seed", type=int, default=42, help="Random seed for selecting malicious clients")
     return parser.parse_args()
 
 
@@ -115,9 +126,15 @@ def main():
         else:
             args.patience = 4 if is_iid else 6
     if args.results_dir is None:
-        args.results_dir = os.path.join("results", dataset_key, mode_folder)
+        if args.attack == "none":
+            args.results_dir = os.path.join("results", dataset_key, mode_folder)
+        else:
+            args.results_dir = os.path.join("results", "attacks", args.attack, dataset_key, mode_folder)
     if args.checkpoint is None:
-        args.checkpoint = os.path.join("checkpoints", dataset_key, mode_folder, "best_decentralized_model.pt")
+        if args.attack == "none":
+            args.checkpoint = os.path.join("checkpoints", dataset_key, mode_folder, "best_decentralized_model.pt")
+        else:
+            args.checkpoint = os.path.join("checkpoints", "attacks", args.attack, dataset_key, mode_folder, "best_decentralized_model.pt")
 
     if args.partition == "iid":
         dist_desc = "70% Train, 15% Val, 15% Test (I.I.D.)"
@@ -126,12 +143,18 @@ def main():
     else:
         dist_desc = f"70% Train, 15% Val, 15% Test (Non-I.I.D. Shards={args.classes_per_client}/client)"
 
+    attack_desc = "None (Clean Baseline)"
+    if args.attack == "label_flipping":
+        n_mal = int(round(args.num_clients * args.malicious_ratio))
+        attack_desc = f"Label Flipping ({args.flip_mode}, {n_mal}/{args.num_clients} clients = {args.malicious_ratio*100:.0f}%)"
+
     print("=" * 78)
     print(f"      DECENTRALIZED FEDERATED LEARNING - {dataset_label} EXPERIMENT")
     print("=" * 78)
     print(f"Dataset           : {dataset_label} ({in_channels}x{image_size}x{image_size})")
     print(f"Clients           : {args.num_clients}")
     print(f"Dataset Split     : {dist_desc}")
+    print(f"Attack            : {attack_desc}")
     print(f"Dynamic Neighbors : k = {args.neighbors} (changes every iteration)")
     print(f"Aggregation       : Decentralized FedAvg (sample-weighted)")
     print(f"Execution         : Fully Parallel Concurrency")
@@ -155,6 +178,20 @@ def main():
         alpha=args.alpha,
         classes_per_client=args.classes_per_client
     )
+
+    malicious_clients = set()
+    if args.attack == "label_flipping":
+        malicious_clients = select_malicious_clients(
+            num_clients=args.num_clients,
+            malicious_ratio=args.malicious_ratio,
+            seed=args.attack_seed
+        )
+        poisoned_ids = poison_client_train_loaders(
+            client_loaders=client_loaders,
+            malicious_clients=malicious_clients,
+            flip_mode=args.flip_mode,
+        )
+        print(f"      [Attack] Label Flipping ({args.flip_mode}) applied to {len(poisoned_ids)} clients: {poisoned_ids}")
 
     sample_counts = [len(client_loaders[cid]["train"].dataset) for cid in range(args.num_clients)]
     print(f"      Client train sizes -> min: {min(sample_counts)}, max: {max(sample_counts)}, total: {sum(sample_counts)}")
@@ -200,6 +237,10 @@ def main():
     history = {
         "dataset": dataset_key,
         "partition": args.partition,
+        "attack": args.attack,
+        "malicious_ratio": args.malicious_ratio if args.attack != "none" else 0.0,
+        "flip_mode": args.flip_mode if args.attack == "label_flipping" else None,
+        "malicious_clients": sorted(malicious_clients),
         "alpha": args.alpha if args.partition == "dirichlet" else None,
         "classes_per_client": args.classes_per_client if args.partition == "shards" else None,
         "round": [],
@@ -283,6 +324,7 @@ def main():
     per_client_test = [
         {
             "client_id": cid,
+            "is_malicious": cid in malicious_clients,
             "samples": len(client_loaders[cid]["test"].dataset),
             "test_acc": test_results[cid][1],
             "test_loss": test_results[cid][0],
@@ -332,6 +374,9 @@ def main():
             {
                 "dataset": dataset_key,
                 "partition": args.partition,
+                "attack": args.attack,
+                "malicious_ratio": args.malicious_ratio if args.attack != "none" else 0.0,
+                "malicious_clients": sorted(malicious_clients),
                 "global_test_acc": global_test_acc,
                 "avg_client_test_acc": avg_test_acc,
                 "best_client": best_client,
@@ -345,10 +390,11 @@ def main():
     per_client_csv = os.path.join(args.results_dir, "per_client_test_accuracy.csv")
     with open(per_client_csv, "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["client_id", "samples", "test_acc", "test_acc_pct", "test_loss"])
+        writer.writerow(["client_id", "is_malicious", "samples", "test_acc", "test_acc_pct", "test_loss"])
         for c in per_client_test:
             writer.writerow([
                 c["client_id"],
+                c["is_malicious"],
                 c["samples"],
                 f"{c['test_acc']:.6f}",
                 f"{c['test_acc'] * 100:.2f}",
@@ -357,13 +403,14 @@ def main():
 
     plt.figure(figsize=(12, 5))
 
+    title_suffix = f" + {args.attack.upper()}" if args.attack != "none" else ""
     # Loss plot
     plt.subplot(1, 2, 1)
     plt.plot(history["round"], history["train_loss"], label="Train Loss", marker="o")
     plt.plot(history["round"], history["val_loss"], label="Local Val Loss", marker="s")
     plt.plot(history["round"], history["global_val_loss"], label="Global Val Loss", marker="^")
     plt.axvline(x=early_stopping.best_round, color="r", linestyle="--", label=f"Best Round ({early_stopping.best_round+1})")
-    plt.title(f"{dataset_label} ({args.partition.upper()}) Loss")
+    plt.title(f"{dataset_label} ({args.partition.upper()}{title_suffix}) Loss")
     plt.xlabel("Round")
     plt.ylabel("Loss")
     plt.grid(True, alpha=0.3)
@@ -375,7 +422,7 @@ def main():
     plt.plot(history["round"], [a * 100 for a in history["val_acc"]], label="Local Val Acc", marker="s")
     plt.plot(history["round"], [a * 100 for a in history["global_val_acc"]], label="Global Val Acc", marker="^")
     plt.axvline(x=early_stopping.best_round, color="r", linestyle="--", label=f"Best Round ({early_stopping.best_round+1})")
-    plt.title(f"{dataset_label} ({args.partition.upper()}) Accuracy (%)")
+    plt.title(f"{dataset_label} ({args.partition.upper()}{title_suffix}) Accuracy (%)")
     plt.xlabel("Round")
     plt.ylabel("Accuracy (%)")
     plt.grid(True, alpha=0.3)

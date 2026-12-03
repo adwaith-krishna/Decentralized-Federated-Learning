@@ -53,6 +53,7 @@ def evaluate_saved_model(
     partition: str = "iid",
     alpha: float = 0.1,
     classes_per_client: int = 2,
+    attack: str = "none",
     save_json: bool = True,
 ):
     if not os.path.exists(checkpoint_path):
@@ -152,6 +153,7 @@ def evaluate_saved_model(
     summary = {
         "dataset": dataset_key,
         "partition": partition,
+        "attack": attack,
         "checkpoint": checkpoint_path,
         "global_test_acc": global_acc,
         "global_test_loss": global_loss,
@@ -163,7 +165,10 @@ def evaluate_saved_model(
     }
 
     if save_json:
-        out_dir = os.path.join("results", dataset_key, mode_folder)
+        if attack == "none":
+            out_dir = os.path.join("results", dataset_key, mode_folder)
+        else:
+            out_dir = os.path.join("results", "attacks", attack, dataset_key, mode_folder)
         os.makedirs(out_dir, exist_ok=True)
         out_path = os.path.join(out_dir, "per_client_test_accuracy.json")
         with open(out_path, "w") as f:
@@ -186,14 +191,128 @@ def evaluate_saved_model(
     return summary
 
 
-def resolve_checkpoint(dataset_key: str, partition: str, explicit_ckpt: str = None):
+def resolve_checkpoint(dataset_key: str, partition: str, attack: str = "none", explicit_ckpt: str = None):
     if explicit_ckpt is not None:
         return explicit_ckpt
     mode_folder = "iid" if partition == "iid" else "non_iid"
-    ckpt = os.path.join("checkpoints", dataset_key, mode_folder, "best_decentralized_model.pt")
-    if not os.path.exists(ckpt) and dataset_key == "mnist" and mode_folder == "iid":
-        ckpt = "checkpoints/best_decentralized_model.pt"
+    if attack == "none":
+        ckpt = os.path.join("checkpoints", dataset_key, mode_folder, "best_decentralized_model.pt")
+        if not os.path.exists(ckpt) and dataset_key == "mnist" and mode_folder == "iid":
+            ckpt = "checkpoints/best_decentralized_model.pt"
+    else:
+        ckpt = os.path.join("checkpoints", "attacks", attack, dataset_key, mode_folder, "best_decentralized_model.pt")
     return ckpt
+
+
+def run_attack_comparison(attack: str = "label_flipping", alpha: float = 0.1, classes_per_client: int = 2):
+    """Compares Clean Baseline vs. Attack accuracy across all 4 setups and saves chart + CSV/JSON."""
+    import matplotlib.pyplot as plt
+
+    configs = [("mnist", "iid"), ("mnist", "non_iid"), ("cifar", "iid"), ("cifar", "non_iid")]
+    rows = []
+
+    for ds, part in configs:
+        clean_ckpt = resolve_checkpoint(ds, part, attack="none")
+        atk_ckpt = resolve_checkpoint(ds, part, attack=attack)
+        if not os.path.exists(clean_ckpt) or not os.path.exists(atk_ckpt):
+            print(f"Skipping {ds.upper()} {part.upper()}: missing checkpoint ({clean_ckpt} or {atk_ckpt})")
+            continue
+
+        clean_res = evaluate_saved_model(
+            clean_ckpt, dataset_name=ds, partition=part, alpha=alpha,
+            classes_per_client=classes_per_client, attack="none", save_json=False
+        )
+        atk_res = evaluate_saved_model(
+            atk_ckpt, dataset_name=ds, partition=part, alpha=alpha,
+            classes_per_client=classes_per_client, attack=attack, save_json=True
+        )
+        drop_pct = (clean_res["global_test_acc"] - atk_res["global_test_acc"]) * 100.0
+        rows.append({
+            "experiment": f"{ds.upper()} {part.upper()}",
+            "dataset": ds,
+            "partition": part,
+            "clean_global_acc": clean_res["global_test_acc"],
+            "attack_global_acc": atk_res["global_test_acc"],
+            "accuracy_drop_pct": drop_pct,
+            "clean_avg_client_acc": clean_res["avg_client_test_acc"],
+            "attack_avg_client_acc": atk_res["avg_client_test_acc"],
+            "attack_best_client": atk_res["best_client"],
+            "attack_worst_client": atk_res["worst_client"],
+        })
+
+    if not rows:
+        print("No paired clean + attack checkpoints found yet.")
+        return
+
+    print("\n" + "=" * 88)
+    print(f"        BASELINE (CLEAN) vs. {attack.upper()} ATTACK ACCURACY COMPARISON")
+    print("=" * 88)
+    print(
+        f"{'Experiment':<18} | {'Clean Global':<12} | {'Attack Global':<13} | "
+        f"{'Acc Drop':<10} | {'Attack Avg Client':<17}"
+    )
+    print("-" * 88)
+    for r in rows:
+        print(
+            f"{r['experiment']:<18} | {r['clean_global_acc']*100:<11.2f}% | "
+            f"{r['attack_global_acc']*100:<12.2f}% | {r['accuracy_drop_pct']:>+8.2f}% | "
+            f"{r['attack_avg_client_acc']*100:<16.2f}%"
+        )
+    print("=" * 88)
+
+    out_dir = os.path.join("results", "attacks", attack)
+    os.makedirs(out_dir, exist_ok=True)
+    comp_json = os.path.join(out_dir, "comparison_summary.json")
+    with open(comp_json, "w") as f:
+        json.dump(rows, f, indent=4)
+
+    comp_csv = os.path.join(out_dir, "comparison_summary.csv")
+    with open(comp_csv, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow([
+            "experiment", "clean_global_acc_pct", "attack_global_acc_pct",
+            "accuracy_drop_pct", "clean_avg_client_acc_pct", "attack_avg_client_acc_pct",
+            "attack_best_client_id", "attack_best_client_acc_pct",
+            "attack_worst_client_id", "attack_worst_client_acc_pct",
+        ])
+        for r in rows:
+            bc, wc = r["attack_best_client"], r["attack_worst_client"]
+            writer.writerow([
+                r["experiment"],
+                f"{r['clean_global_acc']*100:.2f}",
+                f"{r['attack_global_acc']*100:.2f}",
+                f"{r['accuracy_drop_pct']:.2f}",
+                f"{r['clean_avg_client_acc']*100:.2f}",
+                f"{r['attack_avg_client_acc']*100:.2f}",
+                bc["client_id"], f"{bc['test_acc']*100:.2f}",
+                wc["client_id"], f"{wc['test_acc']*100:.2f}",
+            ])
+
+    # Comparison bar chart
+    labels = [r["experiment"] for r in rows]
+    clean_vals = [r["clean_global_acc"] * 100 for r in rows]
+    atk_vals = [r["attack_global_acc"] * 100 for r in rows]
+    x = np.arange(len(labels))
+    width = 0.35
+
+    plt.figure(figsize=(10, 5))
+    b1 = plt.bar(x - width / 2, clean_vals, width, label="Clean Baseline")
+    b2 = plt.bar(x + width / 2, atk_vals, width, label=f"{attack.replace('_', ' ').title()} (20% Malicious)")
+    plt.ylabel("Global Test Accuracy (%)")
+    plt.title("Decentralized FL Accuracy: Clean Baseline vs. Label Flipping Attack")
+    plt.xticks(x, labels)
+    plt.ylim(0, 108)
+    plt.grid(axis="y", alpha=0.3)
+    plt.legend()
+    for bar in list(b1) + list(b2):
+        h = bar.get_height()
+        plt.annotate(f"{h:.1f}%", xy=(bar.get_x() + bar.get_width() / 2, h),
+                     xytext=(0, 3), textcoords="offset points", ha="center", va="bottom", fontsize=9)
+    plt.tight_layout()
+    chart_path = os.path.join(out_dir, "comparison_chart.png")
+    plt.savefig(chart_path, dpi=200)
+    plt.close()
+    print(f"Saved comparison outputs to {comp_json}, {comp_csv}, and {chart_path}")
 
 
 if __name__ == "__main__":
@@ -202,11 +321,16 @@ if __name__ == "__main__":
     parser.add_argument("--partition", type=str, default="iid", choices=["iid", "non_iid", "dirichlet", "shards"])
     parser.add_argument("--alpha", type=float, default=0.1, help="Dirichlet alpha for Non-IID evaluation")
     parser.add_argument("--classes_per_client", type=int, default=2, help="Classes per client for shards")
+    parser.add_argument("--attack", type=str, default="none", choices=["none", "label_flipping"])
     parser.add_argument("--checkpoint", type=str, default=None, help="Explicit checkpoint path")
     parser.add_argument("--all", action="store_true", help="Evaluate all 4 saved setups (MNIST & CIFAR-10, IID & Non-IID)")
+    parser.add_argument("--compare", action="store_true", help="Compare Clean Baseline vs. Attack across all 4 setups")
     args = parser.parse_args()
 
-    if args.all:
+    if args.compare:
+        atk_mode = "label_flipping" if args.attack == "none" else args.attack
+        run_attack_comparison(attack=atk_mode, alpha=args.alpha, classes_per_client=args.classes_per_client)
+    elif args.all:
         configs = [
             ("mnist", "iid"),
             ("mnist", "non_iid"),
@@ -215,7 +339,7 @@ if __name__ == "__main__":
         ]
         summaries = []
         for ds, part in configs:
-            ckpt = resolve_checkpoint(ds, part)
+            ckpt = resolve_checkpoint(ds, part, attack=args.attack)
             if os.path.exists(ckpt):
                 res = evaluate_saved_model(
                     checkpoint_path=ckpt,
@@ -223,6 +347,7 @@ if __name__ == "__main__":
                     partition=part,
                     alpha=args.alpha,
                     classes_per_client=args.classes_per_client,
+                    attack=args.attack,
                 )
                 if res is not None:
                     summaries.append(res)
@@ -250,15 +375,17 @@ if __name__ == "__main__":
                 )
             print("=" * 86)
 
-            # Save combined summary files in results/
-            os.makedirs("results", exist_ok=True)
-            summary_json_path = os.path.join("results", "client_accuracy_summary.json")
+            # Save combined summary files
+            base_out = "results" if args.attack == "none" else os.path.join("results", "attacks", args.attack)
+            os.makedirs(base_out, exist_ok=True)
+            summary_json_path = os.path.join(base_out, "client_accuracy_summary.json")
             with open(summary_json_path, "w") as f:
                 json.dump(
                     [
                         {
                             "dataset": s["dataset"],
                             "partition": s["partition"],
+                            "attack": s["attack"],
                             "global_test_acc": s["global_test_acc"],
                             "global_test_loss": s["global_test_loss"],
                             "avg_client_test_acc": s["avg_client_test_acc"],
@@ -272,25 +399,25 @@ if __name__ == "__main__":
                     indent=4,
                 )
 
-            summary_csv_path = os.path.join("results", "client_accuracy_summary.csv")
+            summary_csv_path = os.path.join(base_out, "client_accuracy_summary.csv")
             with open(summary_csv_path, "w", newline="") as f:
                 writer = csv.writer(f)
                 writer.writerow([
-                    "dataset", "partition", "global_test_acc_pct", "avg_client_acc_pct",
+                    "dataset", "partition", "attack", "global_test_acc_pct", "avg_client_acc_pct",
                     "std_client_acc_pct", "best_client_id", "best_client_acc_pct", "best_client_samples",
                     "worst_client_id", "worst_client_acc_pct", "worst_client_samples"
                 ])
                 for s in summaries:
                     bc, wc = s["best_client"], s["worst_client"]
                     writer.writerow([
-                        s["dataset"], s["partition"],
+                        s["dataset"], s["partition"], s["attack"],
                         f"{s['global_test_acc']*100:.2f}", f"{s['avg_client_test_acc']*100:.2f}",
                         f"{s['std_client_test_acc']*100:.2f}",
                         bc["client_id"], f"{bc['test_acc']*100:.2f}", bc["samples"],
                         wc["client_id"], f"{wc['test_acc']*100:.2f}", wc["samples"],
                     ])
 
-            all_clients_csv = os.path.join("results", "all_clients_comparison.csv")
+            all_clients_csv = os.path.join(base_out, "all_clients_comparison.csv")
             with open(all_clients_csv, "w", newline="") as f:
                 writer = csv.writer(f)
                 header = ["client_id"]
@@ -308,11 +435,12 @@ if __name__ == "__main__":
             print(f"Saved combined summaries to {summary_json_path}, {summary_csv_path}, and {all_clients_csv}")
     else:
         dataset_key = "cifar" if args.dataset in ("cifar", "cifar10") else "mnist"
-        ckpt = resolve_checkpoint(dataset_key, args.partition, args.checkpoint)
+        ckpt = resolve_checkpoint(dataset_key, args.partition, attack=args.attack, explicit_ckpt=args.checkpoint)
         evaluate_saved_model(
             checkpoint_path=ckpt,
             dataset_name=dataset_key,
             partition=args.partition,
             alpha=args.alpha,
             classes_per_client=args.classes_per_client,
+            attack=args.attack,
         )
