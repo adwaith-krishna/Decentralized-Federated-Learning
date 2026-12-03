@@ -1,0 +1,5 @@
+dataset,partition,global_test_acc_pct,avg_client_acc_pct,std_client_acc_pct,best_client_id,best_client_acc_pct,best_client_samples,worst_client_id,worst_client_acc_pct,worst_client_samples
+mnist,iid,97.17,97.17,1.00,5,99.52,210,33,94.76,210
+mnist,non_iid,97.50,97.59,1.82,40,100.00,79,13,91.94,62
+cifar,iid,65.89,65.89,3.61,24,72.78,180,6,58.89,180
+cifar,non_iid,58.07,57.59,13.62,19,78.72,47,39,17.48,246
