@@ -5,6 +5,7 @@ Evaluates the checkpoint on the 15% test dataset without retraining.
 
 import os
 import sys
+import argparse
 import torch
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -14,14 +15,15 @@ if PROJECT_ROOT not in sys.path:
 from implementation.model import TwoLayerCNN
 from implementation.dataset import get_federated_mnist_dataloaders
 
-def evaluate_saved_model(checkpoint_path: str = "checkpoints/best_decentralized_model.pt"):
+
+def evaluate_saved_model(checkpoint_path: str):
     if not os.path.exists(checkpoint_path):
         print(f"Error: Model checkpoint not found at {checkpoint_path}")
         return
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print("=" * 65)
-    print(f"EVALUATING TRAINED DECENTRALIZED MODEL ON TEST DATASET")
+    print("EVALUATING TRAINED DECENTRALIZED MODEL ON TEST DATASET")
     print(f"Device: {device}")
     print(f"Loading checkpoint from: {checkpoint_path}")
     print("=" * 65)
@@ -45,7 +47,7 @@ def evaluate_saved_model(checkpoint_path: str = "checkpoints/best_decentralized_
     model.load_state_dict(state_dict)
     model.eval()
 
-    # 3. Load 15% Test Dataset
+    # 3. Load 15% Global Test Dataset
     print("\n[Loading Test Partition (10,500 samples)...]")
     _, global_loaders = get_federated_mnist_dataloaders(
         dataset_dir="Dataset",
@@ -83,5 +85,17 @@ def evaluate_saved_model(checkpoint_path: str = "checkpoints/best_decentralized_
     print(f"Test Loss          : {test_loss:.4f}")
     print("=" * 65)
 
+
 if __name__ == "__main__":
-    evaluate_saved_model()
+    parser = argparse.ArgumentParser(description="Evaluate saved Decentralized FL checkpoint")
+    parser.add_argument("--partition", type=str, default="iid", choices=["iid", "non_iid"])
+    parser.add_argument("--checkpoint", type=str, default=None, help="Explicit checkpoint path")
+    args = parser.parse_args()
+
+    ckpt = args.checkpoint
+    if ckpt is None:
+        ckpt = os.path.join("checkpoints", "mnist", args.partition, "best_decentralized_model.pt")
+        if not os.path.exists(ckpt) and args.partition == "iid":
+            ckpt = "checkpoints/best_decentralized_model.pt"
+
+    evaluate_saved_model(ckpt)

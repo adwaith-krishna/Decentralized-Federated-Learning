@@ -2,19 +2,26 @@
 Full Decentralized Federated Learning Pipeline.
 - Dataset: MNIST (70,000 samples)
 - Split: 70% Train (49,000), 15% Validation (10,500), 15% Test (10,500)
-- Distribution: I.I.D. across 50 clients (980 train, 210 val, 210 test each)
+- Distribution: I.I.D. or Non-I.I.D. (Dirichlet / Label-Shards) across 50 clients
 - Model: Custom 2-Layer CNN
 - Network: Dynamic P2P topology (neighbors change each iteration)
-- Aggregation: Decentralized FedAvg
+- Aggregation: Decentralized FedAvg (sample-size weighted)
 - Execution: Fully parallel local training and aggregation
 - Stopping: Early stopping when best validation performance converges
 """
 
 import os
 import sys
+
+# Limit OpenMP/MKL thread pools before importing numpy/torch to prevent CPU memory bloat
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+
+import gc
 import json
 import time
 import argparse
+import numpy as np
 import torch
 import matplotlib.pyplot as plt
 
@@ -24,49 +31,112 @@ if PROJECT_ROOT not in sys.path:
 
 from implementation.dataset import get_federated_mnist_dataloaders
 from implementation.client import Client
+from implementation.model import TwoLayerCNN
 from implementation.topology import DynamicTopology
 from implementation.engine import ParallelDecentralizedEngine
 from implementation.early_stopping import EarlyStopping
 from implementation.aggregation import decentralized_fedavg
 
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Decentralized Federated Learning on MNIST")
+    parser.add_argument(
+        "--partition",
+        type=str,
+        default="iid",
+        choices=["iid", "dirichlet", "shards"],
+        help="Data distribution across clients: 'iid', 'dirichlet' (Non-IID), or 'shards' (Non-IID)"
+    )
+    parser.add_argument("--alpha", type=float, default=0.1, help="Dirichlet alpha for Non-IID (lower = more skewed)")
+    parser.add_argument("--classes_per_client", type=int, default=2, help="Shards/classes per client for 'shards' Non-IID")
     parser.add_argument("--num_clients", type=int, default=50, help="Number of decentralized clients")
     parser.add_argument("--neighbors", type=int, default=4, help="Number of peer neighbors per client (k)")
-    parser.add_argument("--max_rounds", type=int, default=25, help="Maximum communication rounds")
+    parser.add_argument("--max_rounds", type=int, default=None, help="Max rounds (default: 25 for iid, 40 for non-iid)")
     parser.add_argument("--local_epochs", type=int, default=1, help="Local epochs per round per client")
     parser.add_argument("--batch_size", type=int, default=32, help="DataLoader batch size")
     parser.add_argument("--lr", type=float, default=0.02, help="Client learning rate")
-    parser.add_argument("--patience", type=int, default=4, help="Early stopping patience rounds")
+    parser.add_argument("--patience", type=int, default=None, help="Early stopping patience (default: 4 for iid, 6 for non-iid)")
     parser.add_argument("--min_delta", type=float, default=0.002, help="Early stopping minimum delta")
-    parser.add_argument("--checkpoint", type=str, default="checkpoints/best_decentralized_model.pt", help="Checkpoint save path")
+    parser.add_argument("--checkpoint", type=str, default=None, help="Checkpoint save path (auto-set by partition if omitted)")
+    parser.add_argument("--results_dir", type=str, default=None, help="Results folder (auto-set under results/mnist/ if omitted)")
     return parser.parse_args()
+
+
+def evaluate_global_weights(weights, data_loader, device):
+    """Evaluates a consensus state_dict on a global DataLoader."""
+    model = TwoLayerCNN(num_classes=10).to(device)
+    model.load_state_dict({k: v.to(device) for k, v in weights.items()})
+    model.eval()
+    criterion = torch.nn.CrossEntropyLoss()
+
+    total_loss = 0.0
+    correct = 0
+    total_samples = 0
+
+    with torch.no_grad():
+        for data, target in data_loader:
+            data, target = data.to(device), target.to(device)
+            output = model(data)
+            loss = criterion(output, target)
+            total_loss += loss.item() * len(target)
+            preds = output.argmax(dim=1)
+            correct += (preds == target).sum().item()
+            total_samples += len(target)
+
+    return total_loss / max(total_samples, 1), correct / max(total_samples, 1)
+
 
 def main():
     args = parse_args()
+    is_iid = args.partition == "iid"
+    mode_folder = "iid" if is_iid else "non_iid"
 
-    print("=" * 70)
+    if args.max_rounds is None:
+        args.max_rounds = 25 if is_iid else 40
+    if args.patience is None:
+        args.patience = 4 if is_iid else 6
+    if args.results_dir is None:
+        args.results_dir = os.path.join("results", "mnist", mode_folder)
+    if args.checkpoint is None:
+        args.checkpoint = os.path.join("checkpoints", "mnist", mode_folder, "best_decentralized_model.pt")
+
+    if args.partition == "iid":
+        dist_desc = "70% Train, 15% Val, 15% Test (I.I.D.)"
+    elif args.partition == "dirichlet":
+        dist_desc = f"70% Train, 15% Val, 15% Test (Non-I.I.D. Dirichlet alpha={args.alpha})"
+    else:
+        dist_desc = f"70% Train, 15% Val, 15% Test (Non-I.I.D. Shards={args.classes_per_client}/client)"
+
+    print("=" * 78)
     print("      DECENTRALIZED FEDERATED LEARNING - MNIST EXPERIMENT")
-    print("=" * 70)
+    print("=" * 78)
     print(f"Clients           : {args.num_clients}")
-    print(f"Dataset Split     : 70% Train, 15% Val, 15% Test (I.I.D.)")
+    print(f"Dataset Split     : {dist_desc}")
     print(f"Dynamic Neighbors : k = {args.neighbors} (changes every iteration)")
-    print(f"Aggregation       : Decentralized FedAvg")
+    print(f"Aggregation       : Decentralized FedAvg (sample-weighted)")
     print(f"Execution         : Fully Parallel Concurrency")
     print(f"Early Stopping    : Patience = {args.patience} rounds (min delta = {args.min_delta})")
-    print("=" * 70)
+    print(f"Results Dir       : {args.results_dir}")
+    print(f"Checkpoint Path   : {args.checkpoint}")
+    print("=" * 78)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"\n[1/5] Hardware setup: execution device = {device}")
 
     # 1. Load Data
-    print(f"[2/5] Loading MNIST and partitioning across {args.num_clients} clients (I.I.D)...")
+    print(f"[2/5] Loading MNIST and partitioning across {args.num_clients} clients ({args.partition})...")
     client_loaders, global_loaders = get_federated_mnist_dataloaders(
         dataset_dir="Dataset",
         num_clients=args.num_clients,
         batch_size=args.batch_size,
-        seed=42
+        seed=42,
+        partition_type=args.partition,
+        alpha=args.alpha,
+        classes_per_client=args.classes_per_client
     )
+
+    sample_counts = [len(client_loaders[cid]["train"].dataset) for cid in range(args.num_clients)]
+    print(f"      Client train sizes -> min: {min(sample_counts)}, max: {max(sample_counts)}, total: {sum(sample_counts)}")
 
     # 2. Instantiate Clients
     print(f"[3/5] Instantiating {args.num_clients} 2-Layer CNN clients...")
@@ -97,80 +167,114 @@ def main():
     )
 
     print(f"[4/5] Starting Decentralized Training (Up to {args.max_rounds} rounds, stopping at best model)...")
-    print("-" * 70)
-    print(f"{'Round':<7} | {'Train Loss':<11} | {'Train Acc':<10} | {'Val Loss':<10} | {'Val Acc':<10} | {'Patience':<8} | {'Time (s)':<8}")
-    print("-" * 70)
+    print("-" * 88)
+    print(
+        f"{'Round':<6} | {'Train Loss':<10} | {'Train Acc':<9} | {'Local Val':<9} | "
+        f"{'Global Val':<10} | {'Patience':<8} | {'Time (s)':<8}"
+    )
+    print("-" * 88)
 
     history = {
+        "partition": args.partition,
+        "alpha": args.alpha if args.partition == "dirichlet" else None,
+        "classes_per_client": args.classes_per_client if args.partition == "shards" else None,
         "round": [],
         "train_loss": [],
         "train_acc": [],
         "val_loss": [],
         "val_acc": [],
+        "global_val_loss": [],
+        "global_val_acc": [],
         "round_time": []
     }
 
     start_total_time = time.time()
 
-    for r in range(args.max_rounds):
-        round_stats = engine.run_round(round_num=r, local_epochs=args.local_epochs)
-        
-        train_loss = round_stats["avg_train_loss"]
-        train_acc = round_stats["avg_train_acc"]
-        val_loss = round_stats["avg_val_loss"]
-        val_acc = round_stats["avg_val_acc"]
-        r_time = round_stats["round_duration"]
+    try:
+        for r in range(args.max_rounds):
+            round_stats = engine.run_round(round_num=r, local_epochs=args.local_epochs)
 
-        history["round"].append(r)
-        history["train_loss"].append(train_loss)
-        history["train_acc"].append(train_acc)
-        history["val_loss"].append(val_loss)
-        history["val_acc"].append(val_acc)
-        history["round_time"].append(r_time)
+            train_loss = round_stats["avg_train_loss"]
+            train_acc = round_stats["avg_train_acc"]
+            val_loss = round_stats["avg_val_loss"]
+            val_acc = round_stats["avg_val_acc"]
+            r_time = round_stats["round_duration"]
 
-        # Consensus weights for tracking global best model
-        current_round_weights = [clients[i].get_weights() for i in range(args.num_clients)]
-        consensus_weights = decentralized_fedavg(current_round_weights[0], current_round_weights[1:])
+            # Consensus weights across all 50 clients (sample-weighted)
+            current_round_weights = [clients[i].get_weights() for i in range(args.num_clients)]
+            consensus_weights = decentralized_fedavg(
+                current_round_weights[0],
+                current_round_weights[1:],
+                sample_counts=sample_counts
+            )
+            global_val_loss, global_val_acc = evaluate_global_weights(
+                consensus_weights, global_loaders["val"], device
+            )
+            del current_round_weights
+            gc.collect()
 
-        is_best = early_stopping.step(metric=val_acc, round_num=r, model_weights=consensus_weights)
-        best_marker = " ★ (Best)" if is_best else ""
-        patience_str = f"{early_stopping.counter}/{args.patience}"
+            history["round"].append(r)
+            history["train_loss"].append(train_loss)
+            history["train_acc"].append(train_acc)
+            history["val_loss"].append(val_loss)
+            history["val_acc"].append(val_acc)
+            history["global_val_loss"].append(global_val_loss)
+            history["global_val_acc"].append(global_val_acc)
+            history["round_time"].append(r_time)
 
-        print(f"R{r+1:<5} | {train_loss:<11.4f} | {train_acc*100:<9.2f}% | {val_loss:<10.4f} | {val_acc*100:<9.2f}% | {patience_str:<8} | {r_time:<6.2f}s{best_marker}")
+            # For Non-IID, global validation accuracy measures true convergence across all 10 classes
+            monitor_metric = val_acc if is_iid else global_val_acc
+            is_best = early_stopping.step(metric=monitor_metric, round_num=r, model_weights=consensus_weights)
+            best_marker = " ★ (Best)" if is_best else ""
+            patience_str = f"{early_stopping.counter}/{args.patience}"
 
-        if early_stopping.early_stop:
-            print("-" * 70)
-            print(f"✓ Early stopping triggered at Round {r+1}! Best model was obtained at Round {early_stopping.best_round+1} with Val Acc: {early_stopping.best_score*100:.2f}%.")
-            break
+            print(
+                f"R{r+1:<5} | {train_loss:<10.4f} | {train_acc*100:<8.2f}% | {val_acc*100:<8.2f}% | "
+                f"{global_val_acc*100:<9.2f}% | {patience_str:<8} | {r_time:<6.2f}s{best_marker}"
+            )
 
-    total_training_time = time.time() - start_total_time
-    print(f"\nTotal decentralized training duration: {total_training_time:.2f}s")
+            if early_stopping.early_stop:
+                print("-" * 88)
+                print(
+                    f"✓ Early stopping triggered at Round {r+1}! Best model was obtained at "
+                    f"Round {early_stopping.best_round+1} with monitored Val Acc: {early_stopping.best_score*100:.2f}%."
+                )
+                break
 
-    # 4. Final Evaluation on 15% Held-Out Test Set
-    print(f"\n[5/5] Performing Final Evaluation on 15% Test Set with Best Model...")
-    best_weights = early_stopping.load_best_weights()
+        total_training_time = time.time() - start_total_time
+        print(f"\nTotal decentralized training duration: {total_training_time:.2f}s")
 
-    # Load best weights into all clients and evaluate on test set in parallel
-    for cid in range(args.num_clients):
-        clients[cid].set_weights(best_weights)
+        # 4. Final Evaluation on 15% Held-Out Test Set
+        print(f"\n[5/5] Performing Final Evaluation on 15% Test Set with Best Model...")
+        best_weights = early_stopping.load_best_weights()
 
-    test_results = engine.parallel_evaluate(dataset_type="test")
+        for cid in range(args.num_clients):
+            clients[cid].set_weights(best_weights)
+
+        test_results = engine.parallel_evaluate(dataset_type="test")
+    finally:
+        engine.close()
     avg_test_loss = sum(r[0] for r in test_results.values()) / args.num_clients
     avg_test_acc = sum(r[1] for r in test_results.values()) / args.num_clients
+    global_test_loss, global_test_acc = evaluate_global_weights(
+        best_weights, global_loaders["test"], device
+    )
 
-    print("=" * 70)
+    print("=" * 78)
     print("                  FINAL TEST EVALUATION RESULTS")
-    print("=" * 70)
-    print(f"Best Model Round       : Round {early_stopping.best_round + 1}")
-    print(f"Best Validation Accuracy: {early_stopping.best_score * 100:.2f}%")
-    print(f"Average Test Accuracy  : {avg_test_acc * 100:.2f}% across all 50 clients")
-    print(f"Average Test Loss      : {avg_test_loss:.4f}")
-    print(f"Best Model Saved To    : {early_stopping.checkpoint_path}")
-    print("=" * 70)
+    print("=" * 78)
+    print(f"Partition Setup         : {args.partition.upper()}")
+    print(f"Best Model Round        : Round {early_stopping.best_round + 1}")
+    print(f"Best Monitored Val Acc  : {early_stopping.best_score * 100:.2f}%")
+    print(f"Avg Client Test Accuracy: {avg_test_acc * 100:.2f}% (Loss: {avg_test_loss:.4f})")
+    print(f"Global Test Accuracy    : {global_test_acc * 100:.2f}% (Loss: {global_test_loss:.4f}) on 10,500 samples")
+    print(f"Best Model Saved To     : {early_stopping.checkpoint_path}")
+    print("=" * 78)
 
-    # 5. Save History & Plot Curves
-    os.makedirs("results", exist_ok=True)
-    with open("results/training_history.json", "w") as f:
+    # 5. Save History & Plot Curves into results/mnist/{iid,non_iid}
+    os.makedirs(args.results_dir, exist_ok=True)
+    history_path = os.path.join(args.results_dir, "training_history.json")
+    with open(history_path, "w") as f:
         json.dump(history, f, indent=4)
 
     plt.figure(figsize=(12, 5))
@@ -178,9 +282,10 @@ def main():
     # Loss plot
     plt.subplot(1, 2, 1)
     plt.plot(history["round"], history["train_loss"], label="Train Loss", marker="o")
-    plt.plot(history["round"], history["val_loss"], label="Val Loss", marker="s")
+    plt.plot(history["round"], history["val_loss"], label="Local Val Loss", marker="s")
+    plt.plot(history["round"], history["global_val_loss"], label="Global Val Loss", marker="^")
     plt.axvline(x=early_stopping.best_round, color="r", linestyle="--", label=f"Best Round ({early_stopping.best_round+1})")
-    plt.title("Decentralized Training & Validation Loss")
+    plt.title(f"MNIST ({args.partition.upper()}) Loss")
     plt.xlabel("Round")
     plt.ylabel("Loss")
     plt.grid(True, alpha=0.3)
@@ -189,19 +294,22 @@ def main():
     # Accuracy plot
     plt.subplot(1, 2, 2)
     plt.plot(history["round"], [a * 100 for a in history["train_acc"]], label="Train Acc", marker="o")
-    plt.plot(history["round"], [a * 100 for a in history["val_acc"]], label="Val Acc", marker="s")
+    plt.plot(history["round"], [a * 100 for a in history["val_acc"]], label="Local Val Acc", marker="s")
+    plt.plot(history["round"], [a * 100 for a in history["global_val_acc"]], label="Global Val Acc", marker="^")
     plt.axvline(x=early_stopping.best_round, color="r", linestyle="--", label=f"Best Round ({early_stopping.best_round+1})")
-    plt.title("Decentralized Training & Validation Accuracy (%)")
+    plt.title(f"MNIST ({args.partition.upper()}) Accuracy (%)")
     plt.xlabel("Round")
     plt.ylabel("Accuracy (%)")
     plt.grid(True, alpha=0.3)
     plt.legend()
 
     plt.tight_layout()
-    plot_path = "results/training_metrics.png"
+    plot_path = os.path.join(args.results_dir, "training_metrics.png")
     plt.savefig(plot_path, dpi=200)
-    print(f"Saved training history to results/training_history.json")
+    plt.close()
+    print(f"Saved training history to {history_path}")
     print(f"Saved metric curves to {plot_path}")
+
 
 if __name__ == "__main__":
     main()

@@ -8,11 +8,12 @@ from implementation.client import Client
 from implementation.topology import DynamicTopology
 from implementation.aggregation import decentralized_fedavg
 
+
 class ParallelDecentralizedEngine:
     """
     Parallel orchestration engine for Decentralized Federated Learning.
     Executes client local training, weight aggregation, and evaluation
-    concurrently across worker threads.
+    concurrently across a persistent pool of worker threads.
     """
     def __init__(
         self,
@@ -23,13 +24,30 @@ class ParallelDecentralizedEngine:
         self.clients = clients
         self.num_clients = len(clients)
         self.topology = topology
-        
-        # Default workers based on CPU count or capped for balanced throughput
+
+        # Cap workers cleanly on CPU to avoid OpenMP/oneDNN memory bloat
         if max_workers is None:
             cpu_count = os.cpu_count() or 4
-            self.max_workers = min(self.num_clients, max(4, cpu_count))
+            self.max_workers = min(self.num_clients, max(4, min(8, cpu_count)))
         else:
             self.max_workers = max_workers
+
+        # Prevent each Python worker thread from spawning nested OpenMP intra-op threads on CPU
+        sample_client = next(iter(clients.values()), None)
+        if sample_client is not None and sample_client.device.type == "cpu":
+            torch.set_num_threads(1)
+
+        # Reuse one persistent executor across all rounds to prevent per-round OS thread/arena leaks
+        self._executor = ThreadPoolExecutor(max_workers=self.max_workers)
+
+    def close(self):
+        """Shuts down the persistent worker pool."""
+        if getattr(self, "_executor", None) is not None:
+            self._executor.shutdown(wait=True)
+            self._executor = None
+
+    def __del__(self):
+        self.close()
 
     def parallel_train(self, epochs: int = 1) -> Dict[int, Tuple[float, float]]:
         """
@@ -43,14 +61,13 @@ class ParallelDecentralizedEngine:
             loss, acc = client.train_epoch(epochs=epochs)
             return cid, (loss, acc)
 
-        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            futures = [
-                executor.submit(_train_worker, cid, self.clients[cid])
-                for cid in range(self.num_clients)
-            ]
-            for future in as_completed(futures):
-                cid, res = future.result()
-                results[cid] = res
+        futures = [
+            self._executor.submit(_train_worker, cid, self.clients[cid])
+            for cid in range(self.num_clients)
+        ]
+        for future in as_completed(futures):
+            cid, res = future.result()
+            results[cid] = res
 
         return results
 
@@ -76,33 +93,38 @@ class ParallelDecentralizedEngine:
         def _get_weights_worker(cid: int, client: Client):
             return cid, client.get_weights()
 
-        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            futures = [
-                executor.submit(_get_weights_worker, cid, self.clients[cid])
-                for cid in range(self.num_clients)
-            ]
-            for future in as_completed(futures):
-                cid, w = future.result()
-                current_weights[cid] = w
+        futures = [
+            self._executor.submit(_get_weights_worker, cid, self.clients[cid])
+            for cid in range(self.num_clients)
+        ]
+        for future in as_completed(futures):
+            cid, w = future.result()
+            current_weights[cid] = w
 
         # Step 3 & 4: Decentralized FedAvg aggregation and weight update in parallel
+        sample_counts_map = {
+            cid: len(self.clients[cid].train_loader.dataset)
+            for cid in range(self.num_clients)
+        }
+
         def _aggregate_worker(cid: int, client: Client):
             neighbors = round_topology[cid]
             neighbor_weights = [current_weights[nid] for nid in neighbors]
+            counts = [sample_counts_map[cid]] + [sample_counts_map[nid] for nid in neighbors]
             new_weights = decentralized_fedavg(
                 local_weights=current_weights[cid],
-                neighbor_weights_list=neighbor_weights
+                neighbor_weights_list=neighbor_weights,
+                sample_counts=counts
             )
             client.set_weights(new_weights)
             return cid
 
-        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            futures = [
-                executor.submit(_aggregate_worker, cid, self.clients[cid])
-                for cid in range(self.num_clients)
-            ]
-            for future in as_completed(futures):
-                future.result()
+        futures = [
+            self._executor.submit(_aggregate_worker, cid, self.clients[cid])
+            for cid in range(self.num_clients)
+        ]
+        for future in as_completed(futures):
+            future.result()
 
         return round_topology
 
@@ -121,14 +143,13 @@ class ParallelDecentralizedEngine:
             loss, acc = client.evaluate(dataset_type=dataset_type)
             return cid, (loss, acc)
 
-        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            futures = [
-                executor.submit(_eval_worker, cid, self.clients[cid])
-                for cid in range(self.num_clients)
-            ]
-            for future in as_completed(futures):
-                cid, res = future.result()
-                results[cid] = res
+        futures = [
+            self._executor.submit(_eval_worker, cid, self.clients[cid])
+            for cid in range(self.num_clients)
+        ]
+        for future in as_completed(futures):
+            cid, res = future.result()
+            results[cid] = res
 
         return results
 
@@ -144,16 +165,16 @@ class ParallelDecentralizedEngine:
         3. Parallel local validation evaluation
         """
         t0 = time.time()
-        
+
         # 1. Parallel Local Training
         train_results = self.parallel_train(epochs=local_epochs)
-        
+
         # 2. Dynamic Peer Exchange & Aggregation
         round_topology = self.parallel_exchange_and_aggregate(round_num=round_num)
-        
+
         # 3. Parallel Validation Evaluation
         val_results = self.parallel_evaluate(dataset_type="val")
-        
+
         elapsed = time.time() - t0
 
         avg_train_loss = sum(r[0] for r in train_results.values()) / self.num_clients
