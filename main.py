@@ -18,6 +18,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 
 import gc
+import csv
 import json
 import time
 import argparse
@@ -278,6 +279,19 @@ def main():
         test_results = engine.parallel_evaluate(dataset_type="test")
     finally:
         engine.close()
+
+    per_client_test = [
+        {
+            "client_id": cid,
+            "samples": len(client_loaders[cid]["test"].dataset),
+            "test_acc": test_results[cid][1],
+            "test_loss": test_results[cid][0],
+        }
+        for cid in range(args.num_clients)
+    ]
+    best_client = max(per_client_test, key=lambda c: (c["test_acc"], c["samples"]))
+    worst_client = min(per_client_test, key=lambda c: (c["test_acc"], -c["samples"]))
+
     avg_test_loss = sum(r[0] for r in test_results.values()) / args.num_clients
     avg_test_acc = sum(r[1] for r in test_results.values()) / args.num_clients
     global_test_loss, global_test_acc = evaluate_global_weights(
@@ -294,15 +308,52 @@ def main():
     print(f"Best Model Round        : Round {early_stopping.best_round + 1}")
     print(f"Best Monitored Val Acc  : {early_stopping.best_score * 100:.2f}%")
     print(f"Avg Client Test Accuracy: {avg_test_acc * 100:.2f}% (Loss: {avg_test_loss:.4f})")
+    print(
+        f"Best Client Test Acc    : Client {best_client['client_id']} -> "
+        f"{best_client['test_acc'] * 100:.2f}% ({best_client['samples']} samples)"
+    )
+    print(
+        f"Worst Client Test Acc   : Client {worst_client['client_id']} -> "
+        f"{worst_client['test_acc'] * 100:.2f}% ({worst_client['samples']} samples)"
+    )
     print(f"Global Test Accuracy    : {global_test_acc * 100:.2f}% (Loss: {global_test_loss:.4f}) on {total_test_samples:,} samples")
     print(f"Best Model Saved To     : {early_stopping.checkpoint_path}")
     print("=" * 78)
 
-    # 5. Save History & Plot Curves into results/<dataset>/{iid,non_iid}
+    # 5. Save History, Per-Client Breakdown & Plot Curves into results/<dataset>/{iid,non_iid}
     os.makedirs(args.results_dir, exist_ok=True)
     history_path = os.path.join(args.results_dir, "training_history.json")
     with open(history_path, "w") as f:
         json.dump(history, f, indent=4)
+
+    per_client_path = os.path.join(args.results_dir, "per_client_test_accuracy.json")
+    with open(per_client_path, "w") as f:
+        json.dump(
+            {
+                "dataset": dataset_key,
+                "partition": args.partition,
+                "global_test_acc": global_test_acc,
+                "avg_client_test_acc": avg_test_acc,
+                "best_client": best_client,
+                "worst_client": worst_client,
+                "clients": per_client_test,
+            },
+            f,
+            indent=4,
+        )
+
+    per_client_csv = os.path.join(args.results_dir, "per_client_test_accuracy.csv")
+    with open(per_client_csv, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["client_id", "samples", "test_acc", "test_acc_pct", "test_loss"])
+        for c in per_client_test:
+            writer.writerow([
+                c["client_id"],
+                c["samples"],
+                f"{c['test_acc']:.6f}",
+                f"{c['test_acc'] * 100:.2f}",
+                f"{c['test_loss']:.6f}",
+            ])
 
     plt.figure(figsize=(12, 5))
 
