@@ -25,23 +25,37 @@ class ParallelDecentralizedEngine:
         self.num_clients = len(clients)
         self.topology = topology
 
-        # Cap workers cleanly on CPU to avoid OpenMP/oneDNN memory bloat
+        # Cap workers cleanly on CPU/CUDA (use 1 GPU worker when offloading large models to avoid cuDNN contention)
+        sample_client = next(iter(clients.values()), None)
+        is_cuda = sample_client is not None and sample_client.device.type == "cuda"
+        is_offload = sample_client is not None and getattr(sample_client, "offload_to_cpu", False)
+
         if max_workers is None:
-            cpu_count = os.cpu_count() or 4
-            self.max_workers = min(self.num_clients, max(4, min(8, cpu_count)))
+            if is_cuda:
+                self.max_workers = 1 if is_offload else min(self.num_clients, 4)
+            else:
+                cpu_count = os.cpu_count() or 4
+                self.max_workers = min(self.num_clients, max(4, min(8, cpu_count)))
         else:
             self.max_workers = max_workers
 
         # Prevent each Python worker thread from spawning nested OpenMP intra-op threads on CPU
-        sample_client = next(iter(clients.values()), None)
         if sample_client is not None and sample_client.device.type == "cpu":
             torch.set_num_threads(1)
 
-        # Reuse one persistent executor across all rounds to prevent per-round OS thread/arena leaks
+        # Reuse persistent executors: GPU offload runs cleanly on 1 stream while CPU FedAvg runs in parallel
+        cpu_agg_workers = min(self.num_clients, max(4, min(8, os.cpu_count() or 4))) if is_offload else self.max_workers
         self._executor = ThreadPoolExecutor(max_workers=self.max_workers)
+        self._agg_executor = (
+            ThreadPoolExecutor(max_workers=cpu_agg_workers)
+            if cpu_agg_workers != self.max_workers else self._executor
+        )
 
     def close(self):
-        """Shuts down the persistent worker pool."""
+        """Shuts down the persistent worker pool(s)."""
+        if getattr(self, "_agg_executor", None) is not None and self._agg_executor is not getattr(self, "_executor", None):
+            self._agg_executor.shutdown(wait=True)
+        self._agg_executor = None
         if getattr(self, "_executor", None) is not None:
             self._executor.shutdown(wait=True)
             self._executor = None
@@ -94,7 +108,7 @@ class ParallelDecentralizedEngine:
             return cid, client.get_weights()
 
         futures = [
-            self._executor.submit(_get_weights_worker, cid, self.clients[cid])
+            self._agg_executor.submit(_get_weights_worker, cid, self.clients[cid])
             for cid in range(self.num_clients)
         ]
         for future in as_completed(futures):
@@ -120,7 +134,7 @@ class ParallelDecentralizedEngine:
             return cid
 
         futures = [
-            self._executor.submit(_aggregate_worker, cid, self.clients[cid])
+            self._agg_executor.submit(_aggregate_worker, cid, self.clients[cid])
             for cid in range(self.num_clients)
         ]
         for future in as_completed(futures):

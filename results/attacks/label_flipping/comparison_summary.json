@@ -2,6 +2,7 @@
     {
         "experiment": "MNIST IID",
         "dataset": "mnist",
+        "model": "cnn",
         "partition": "iid",
         "clean_global_acc": 0.9717142857142858,
         "attack_global_acc": 0.927047619047619,
@@ -12,18 +13,19 @@
             "client_id": 18,
             "samples": 210,
             "test_acc": 0.9619047619047619,
-            "test_loss": 0.2673436346508208
+            "test_loss": 0.2673436502615611
         },
         "attack_worst_client": {
             "client_id": 37,
             "samples": 210,
             "test_acc": 0.8809523809523809,
-            "test_loss": 0.4146002729733785
+            "test_loss": 0.41460027041889375
         }
     },
     {
         "experiment": "MNIST NON_IID",
         "dataset": "mnist",
+        "model": "cnn",
         "partition": "non_iid",
         "clean_global_acc": 0.9749523809523809,
         "attack_global_acc": 0.9661904761904762,
@@ -34,40 +36,42 @@
             "client_id": 10,
             "samples": 112,
             "test_acc": 1.0,
-            "test_loss": 0.056085974510226934
+            "test_loss": 0.05608596972056797
         },
         "attack_worst_client": {
             "client_id": 13,
             "samples": 62,
             "test_acc": 0.9193548387096774,
-            "test_loss": 0.26054131984710693
+            "test_loss": 0.26054129004478455
         }
     },
     {
         "experiment": "CIFAR IID",
         "dataset": "cifar",
+        "model": "cnn",
         "partition": "iid",
         "clean_global_acc": 0.6588888888888889,
         "attack_global_acc": 0.581,
         "accuracy_drop_pct": 7.78888888888889,
         "clean_avg_client_acc": 0.6588888888888889,
-        "attack_avg_client_acc": 0.581,
+        "attack_avg_client_acc": 0.5808888888888889,
         "attack_best_client": {
             "client_id": 24,
             "samples": 180,
             "test_acc": 0.6833333333333333,
-            "test_loss": 1.0937495602501763
+            "test_loss": 1.093765476014879
         },
         "attack_worst_client": {
-            "client_id": 19,
+            "client_id": 30,
             "samples": 180,
-            "test_acc": 0.5055555555555555,
-            "test_loss": 1.3034906148910523
+            "test_acc": 0.5,
+            "test_loss": 1.2824319230185615
         }
     },
     {
         "experiment": "CIFAR NON_IID",
         "dataset": "cifar",
+        "model": "cnn",
         "partition": "non_iid",
         "clean_global_acc": 0.5806666666666667,
         "attack_global_acc": 0.5288888888888889,
@@ -84,7 +88,53 @@
             "client_id": 39,
             "samples": 246,
             "test_acc": 0.13414634146341464,
-            "test_loss": 2.0872957047408187
+            "test_loss": 2.087305879205223
+        }
+    },
+    {
+        "experiment": "CIFAR RESNET IID",
+        "dataset": "cifar",
+        "model": "resnet",
+        "partition": "iid",
+        "clean_global_acc": 0.9431111111111111,
+        "attack_global_acc": 0.9367777777777778,
+        "accuracy_drop_pct": 0.6333333333333302,
+        "clean_avg_client_acc": 0.9431111111111111,
+        "attack_avg_client_acc": 0.9367777777777779,
+        "attack_best_client": {
+            "client_id": 41,
+            "samples": 180,
+            "test_acc": 0.9722222222222222,
+            "test_loss": 0.1849802722533544
+        },
+        "attack_worst_client": {
+            "client_id": 28,
+            "samples": 180,
+            "test_acc": 0.8833333333333333,
+            "test_loss": 0.4010359658135308
+        }
+    },
+    {
+        "experiment": "CIFAR RESNET NON_IID",
+        "dataset": "cifar",
+        "model": "resnet",
+        "partition": "non_iid",
+        "clean_global_acc": 0.8371111111111111,
+        "attack_global_acc": 0.798,
+        "accuracy_drop_pct": 3.9111111111111097,
+        "clean_avg_client_acc": 0.8261326900745856,
+        "attack_avg_client_acc": 0.7964191941997527,
+        "attack_best_client": {
+            "client_id": 13,
+            "samples": 19,
+            "test_acc": 1.0,
+            "test_loss": 0.41335272789001465
+        },
+        "attack_worst_client": {
+            "client_id": 31,
+            "samples": 31,
+            "test_acc": 0.4838709677419355,
+            "test_loss": 1.2434930801391602
         }
     }
 ]

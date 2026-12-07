@@ -19,6 +19,7 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 
 import gc
 import csv
+import math
 import json
 import time
 import argparse
@@ -32,7 +33,7 @@ if PROJECT_ROOT not in sys.path:
 
 from implementation.dataset import get_federated_dataloaders
 from implementation.client import Client
-from implementation.model import TwoLayerCNN
+from implementation.model import build_model
 from implementation.topology import DynamicTopology
 from implementation.engine import ParallelDecentralizedEngine
 from implementation.early_stopping import EarlyStopping
@@ -60,10 +61,19 @@ def parse_args():
     parser.add_argument("--classes_per_client", type=int, default=2, help="Shards/classes per client for 'shards' Non-IID")
     parser.add_argument("--num_clients", type=int, default=50, help="Number of decentralized clients")
     parser.add_argument("--neighbors", type=int, default=4, help="Number of peer neighbors per client (k)")
-    parser.add_argument("--max_rounds", type=int, default=None, help="Max rounds (default: 25 for iid, 40 for non-iid)")
-    parser.add_argument("--local_epochs", type=int, default=1, help="Local epochs per round per client")
-    parser.add_argument("--batch_size", type=int, default=32, help="DataLoader batch size")
-    parser.add_argument("--lr", type=float, default=0.02, help="Client learning rate")
+    parser.add_argument("--max_rounds", type=int, default=None, help="Max rounds (default: 25-80 by dataset/model)")
+    parser.add_argument("--local_epochs", type=int, default=None, help="Local epochs per round (default: 1 for cnn, 3 for resnet)")
+    parser.add_argument("--batch_size", type=int, default=None, help="Batch size (default: 32 for cnn, 64 for resnet)")
+    parser.add_argument(
+        "--model",
+        type=str,
+        default="cnn",
+        choices=["cnn", "resnet", "resnet18_pretrained", "resnet20", "resnet18"],
+        help="Model architecture: 'cnn' (TwoLayerCNN), 'resnet' (pretrained ResNet-18), 'resnet20', or 'resnet18'"
+    )
+    parser.add_argument("--lr", type=float, default=None, help="Client learning rate (default: 0.02 for cnn, 0.015-0.02 for pretrained resnet)")
+    parser.add_argument("--momentum", type=float, default=None, help="SGD momentum (default: 0.0 for Non-IID pretrained resnet, 0.9 otherwise)")
+    parser.add_argument("--augment", action="store_true", help="Enable CIFAR training data augmentation (auto-enabled for ResNet)")
     parser.add_argument("--patience", type=int, default=None, help="Early stopping patience (default: 4 for iid, 6 for non-iid)")
     parser.add_argument("--min_delta", type=float, default=0.002, help="Early stopping minimum delta")
     parser.add_argument("--checkpoint", type=str, default=None, help="Checkpoint save path (auto-set by partition if omitted)")
@@ -81,9 +91,9 @@ def parse_args():
     return parser.parse_args()
 
 
-def evaluate_global_weights(weights, data_loader, device, in_channels: int = 1, image_size: int = 28):
+def evaluate_global_weights(weights, data_loader, device, in_channels: int = 1, image_size: int = 28, model_name: str = "cnn"):
     """Evaluates a consensus state_dict on a global DataLoader."""
-    model = TwoLayerCNN(num_classes=10, in_channels=in_channels, image_size=image_size).to(device)
+    model = build_model(model_name=model_name, num_classes=10, in_channels=in_channels, image_size=image_size).to(device)
     model.load_state_dict({k: v.to(device) for k, v in weights.items()})
     model.eval()
     criterion = torch.nn.CrossEntropyLoss()
@@ -112,29 +122,61 @@ def main():
     in_channels = 3 if dataset_key == "cifar" else 1
     image_size = 32 if dataset_key == "cifar" else 28
 
+    model_key = "resnet18_pretrained" if args.model == "resnet" else args.model
+    is_pretrained_resnet = model_key == "resnet18_pretrained"
+    is_resnet = model_key != "cnn"
+    use_augment = bool(args.augment or (dataset_key == "cifar" and is_resnet))
+    output_dataset_folder = f"{dataset_key}_resnet" if is_resnet else dataset_key
+
     is_iid = args.partition == "iid"
     mode_folder = "iid" if is_iid else "non_iid"
 
+    if args.batch_size is None:
+        args.batch_size = 64 if is_resnet else 32
+    if args.lr is None:
+        if is_pretrained_resnet:
+            args.lr = 0.015 if is_iid else 0.02
+        elif is_resnet:
+            args.lr = 0.1
+        else:
+            args.lr = 0.02
+    if args.momentum is None:
+        args.momentum = 0.0 if (is_pretrained_resnet and not is_iid) else 0.9
+    if args.local_epochs is None:
+        if is_pretrained_resnet:
+            args.local_epochs = 2 if is_iid else 1
+        elif is_resnet:
+            args.local_epochs = 3
+        else:
+            args.local_epochs = 1
     if args.max_rounds is None:
-        if dataset_key == "cifar":
+        if is_pretrained_resnet:
+            args.max_rounds = 25 if is_iid else 35
+        elif is_resnet:
+            args.max_rounds = 80 if is_iid else 100
+        elif dataset_key == "cifar":
             args.max_rounds = 40 if is_iid else 60
         else:
             args.max_rounds = 25 if is_iid else 40
     if args.patience is None:
-        if dataset_key == "cifar":
+        if is_pretrained_resnet:
+            args.patience = 6 if is_iid else 8
+        elif is_resnet:
+            args.patience = 12
+        elif dataset_key == "cifar":
             args.patience = 6
         else:
             args.patience = 4 if is_iid else 6
     if args.results_dir is None:
         if args.attack == "none":
-            args.results_dir = os.path.join("results", dataset_key, mode_folder)
+            args.results_dir = os.path.join("results", output_dataset_folder, mode_folder)
         else:
-            args.results_dir = os.path.join("results", "attacks", args.attack, dataset_key, mode_folder)
+            args.results_dir = os.path.join("results", "attacks", args.attack, output_dataset_folder, mode_folder)
     if args.checkpoint is None:
         if args.attack == "none":
-            args.checkpoint = os.path.join("checkpoints", dataset_key, mode_folder, "best_decentralized_model.pt")
+            args.checkpoint = os.path.join("checkpoints", output_dataset_folder, mode_folder, "best_decentralized_model.pt")
         else:
-            args.checkpoint = os.path.join("checkpoints", "attacks", args.attack, dataset_key, mode_folder, "best_decentralized_model.pt")
+            args.checkpoint = os.path.join("checkpoints", "attacks", args.attack, output_dataset_folder, mode_folder, "best_decentralized_model.pt")
 
     if args.partition == "iid":
         dist_desc = "70% Train, 15% Val, 15% Test (I.I.D.)"
@@ -152,7 +194,8 @@ def main():
     print(f"      DECENTRALIZED FEDERATED LEARNING - {dataset_label} EXPERIMENT")
     print("=" * 78)
     print(f"Dataset           : {dataset_label} ({in_channels}x{image_size}x{image_size})")
-    print(f"Clients           : {args.num_clients}")
+    print(f"Model             : {model_key.upper()} (Augmentation={'ON' if use_augment else 'OFF'})")
+    print(f"Clients           : {args.num_clients} (lr={args.lr}, momentum={args.momentum}, batch_size={args.batch_size}, local_epochs={args.local_epochs})")
     print(f"Dataset Split     : {dist_desc}")
     print(f"Attack            : {attack_desc}")
     print(f"Dynamic Neighbors : k = {args.neighbors} (changes every iteration)")
@@ -176,7 +219,8 @@ def main():
         seed=42,
         partition_type=args.partition,
         alpha=args.alpha,
-        classes_per_client=args.classes_per_client
+        classes_per_client=args.classes_per_client,
+        augment_train=use_augment
     )
 
     malicious_clients = set()
@@ -196,9 +240,10 @@ def main():
     sample_counts = [len(client_loaders[cid]["train"].dataset) for cid in range(args.num_clients)]
     print(f"      Client train sizes -> min: {min(sample_counts)}, max: {max(sample_counts)}, total: {sum(sample_counts)}")
 
-    # 2. Instantiate Clients
-    print(f"[3/5] Instantiating {args.num_clients} 2-Layer CNN clients...")
+    # 2. Instantiate Clients (with shared initial weights for clean FL convergence)
+    print(f"[3/5] Instantiating {args.num_clients} {model_key.upper()} clients (shared initialization)...")
     clients = {}
+    weight_decay = 5e-4 if is_resnet else 1e-4
     for cid in range(args.num_clients):
         clients[cid] = Client(
             client_id=cid,
@@ -207,9 +252,15 @@ def main():
             test_loader=client_loaders[cid]["test"],
             device=device,
             lr=args.lr,
+            momentum=args.momentum,
+            weight_decay=weight_decay,
             in_channels=in_channels,
-            image_size=image_size
+            image_size=image_size,
+            model_name=model_key
         )
+    init_weights = clients[0].get_weights()
+    for cid in range(1, args.num_clients):
+        clients[cid].set_weights(init_weights)
 
     # 3. Setup Dynamic Topology, Parallel Engine, and Early Stopping
     topology = DynamicTopology(
@@ -236,6 +287,7 @@ def main():
 
     history = {
         "dataset": dataset_key,
+        "model": model_key,
         "partition": args.partition,
         "attack": args.attack,
         "malicious_ratio": args.malicious_ratio if args.attack != "none" else 0.0,
@@ -257,6 +309,14 @@ def main():
 
     try:
         for r in range(args.max_rounds):
+            # Cosine LR decay for ResNet so it converges fast early and settles sharply later
+            if is_resnet:
+                min_lr = args.lr * 0.05
+                cos_factor = 0.5 * (1.0 + math.cos(math.pi * r / max(args.max_rounds, 1)))
+                round_lr = min_lr + (args.lr - min_lr) * cos_factor
+                for c in clients.values():
+                    c.set_lr(round_lr)
+
             round_stats = engine.run_round(round_num=r, local_epochs=args.local_epochs)
 
             train_loss = round_stats["avg_train_loss"]
@@ -274,7 +334,7 @@ def main():
             )
             global_val_loss, global_val_acc = evaluate_global_weights(
                 consensus_weights, global_loaders["val"], device,
-                in_channels=in_channels, image_size=image_size
+                in_channels=in_channels, image_size=image_size, model_name=model_key
             )
             del current_round_weights
             gc.collect()
@@ -338,14 +398,14 @@ def main():
     avg_test_acc = sum(r[1] for r in test_results.values()) / args.num_clients
     global_test_loss, global_test_acc = evaluate_global_weights(
         best_weights, global_loaders["test"], device,
-        in_channels=in_channels, image_size=image_size
+        in_channels=in_channels, image_size=image_size, model_name=model_key
     )
 
     total_test_samples = len(global_loaders["test"].dataset)
     print("=" * 78)
     print("                  FINAL TEST EVALUATION RESULTS")
     print("=" * 78)
-    print(f"Dataset                 : {dataset_label}")
+    print(f"Dataset                 : {dataset_label} ({model_key.upper()})")
     print(f"Partition Setup         : {args.partition.upper()}")
     print(f"Best Model Round        : Round {early_stopping.best_round + 1}")
     print(f"Best Monitored Val Acc  : {early_stopping.best_score * 100:.2f}%")
@@ -410,7 +470,7 @@ def main():
     plt.plot(history["round"], history["val_loss"], label="Local Val Loss", marker="s")
     plt.plot(history["round"], history["global_val_loss"], label="Global Val Loss", marker="^")
     plt.axvline(x=early_stopping.best_round, color="r", linestyle="--", label=f"Best Round ({early_stopping.best_round+1})")
-    plt.title(f"{dataset_label} ({args.partition.upper()}{title_suffix}) Loss")
+    plt.title(f"{dataset_label} {model_key.upper()} ({args.partition.upper()}{title_suffix}) Loss")
     plt.xlabel("Round")
     plt.ylabel("Loss")
     plt.grid(True, alpha=0.3)
@@ -422,7 +482,7 @@ def main():
     plt.plot(history["round"], [a * 100 for a in history["val_acc"]], label="Local Val Acc", marker="s")
     plt.plot(history["round"], [a * 100 for a in history["global_val_acc"]], label="Global Val Acc", marker="^")
     plt.axvline(x=early_stopping.best_round, color="r", linestyle="--", label=f"Best Round ({early_stopping.best_round+1})")
-    plt.title(f"{dataset_label} ({args.partition.upper()}{title_suffix}) Accuracy (%)")
+    plt.title(f"{dataset_label} {model_key.upper()} ({args.partition.upper()}{title_suffix}) Accuracy (%)")
     plt.xlabel("Round")
     plt.ylabel("Accuracy (%)")
     plt.grid(True, alpha=0.3)
