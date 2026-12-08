@@ -51,6 +51,12 @@ checkpoints/mnist/*/*
 checkpoints/cifar/*/*
 !checkpoints/cifar/iid/best_decentralized_model.pt
 !checkpoints/cifar/non_iid/best_decentralized_model.pt
+!checkpoints/attacks/
+checkpoints/attacks/*/*/*/*
+!checkpoints/attacks/label_flipping/mnist/iid/best_decentralized_model.pt
+!checkpoints/attacks/label_flipping/mnist/non_iid/best_decentralized_model.pt
+!checkpoints/attacks/label_flipping/cifar/iid/best_decentralized_model.pt
+!checkpoints/attacks/label_flipping/cifar/non_iid/best_decentralized_model.pt
 
 # Datasets (downloaded automatically if missing)
 Dataset/
