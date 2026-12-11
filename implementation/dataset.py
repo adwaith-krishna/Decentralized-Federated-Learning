@@ -89,8 +89,8 @@ def load_mnist_all(dataset_dir: str = "Dataset"):
 
 
 class CIFARTensorDataset(Dataset):
-    """Custom PyTorch Dataset for CIFAR-10 tensors."""
-    def __init__(self, images: torch.Tensor, labels: torch.Tensor):
+    """Custom PyTorch Dataset for CIFAR-10 tensors with optional train-time augmentation."""
+    def __init__(self, images: torch.Tensor, labels: torch.Tensor, augment: bool = False):
         # images: (N, 3, 32, 32) or (N, 32, 32, 3) in uint8 or float
         if images.ndim == 4 and images.shape[-1] == 3:
             images = images.permute(0, 3, 1, 2)
@@ -103,12 +103,23 @@ class CIFARTensorDataset(Dataset):
         std = torch.tensor([0.2470, 0.2435, 0.2616], dtype=torch.float32).view(1, 3, 1, 1)
         self.images = (images - mean) / std
         self.labels = labels.long()
+        self.augment = augment
 
     def __len__(self):
         return len(self.labels)
 
     def __getitem__(self, idx):
-        return self.images[idx], self.labels[idx]
+        img = self.images[idx]
+        if self.augment:
+            # Random horizontal flip (p=0.5)
+            if torch.rand(1).item() < 0.5:
+                img = torch.flip(img, dims=[2])
+            # RandomCrop(32, padding=4) via zero-padding + random 32x32 slice
+            padded = torch.nn.functional.pad(img, (4, 4, 4, 4), mode="constant", value=0.0)
+            top = int(torch.randint(0, 9, (1,)).item())
+            left = int(torch.randint(0, 9, (1,)).item())
+            img = padded[:, top:top + 32, left:left + 32]
+        return img, self.labels[idx]
 
 
 def _resolve_cifar_batches_dir(dataset_dir: str = "Dataset"):
@@ -406,6 +417,7 @@ def _build_federated_dataloaders(
     partition_type: str = "iid",
     alpha: float = 0.1,
     classes_per_client: int = 2,
+    augment_train: bool = False,
 ):
     """Shared pipeline that splits 70-15-15, partitions across clients, and builds DataLoaders."""
     splits = split_70_15_15(all_images, all_labels, seed=seed)
@@ -447,7 +459,10 @@ def _build_federated_dataloaders(
 
     client_loaders = {}
     for cid in range(num_clients):
-        train_ds = dataset_cls(*train_partitions[cid])
+        if augment_train:
+            train_ds = dataset_cls(*train_partitions[cid], augment=True)
+        else:
+            train_ds = dataset_cls(*train_partitions[cid])
         val_ds = dataset_cls(*val_partitions[cid])
         test_ds = dataset_cls(*test_partitions[cid])
 
@@ -500,6 +515,7 @@ def get_federated_cifar10_dataloaders(
     partition_type: str = "iid",
     alpha: float = 0.1,
     classes_per_client: int = 2,
+    augment_train: bool = False,
 ):
     """Loads CIFAR-10 (60,000 samples), performs 70-15-15 split, and returns client & global DataLoaders."""
     all_images, all_labels = load_cifar10_all(dataset_dir)
@@ -513,6 +529,7 @@ def get_federated_cifar10_dataloaders(
         partition_type=partition_type,
         alpha=alpha,
         classes_per_client=classes_per_client,
+        augment_train=augment_train,
     )
 
 
@@ -525,6 +542,7 @@ def get_federated_dataloaders(
     partition_type: str = "iid",
     alpha: float = 0.1,
     classes_per_client: int = 2,
+    augment_train: bool = False,
 ):
     """Unified dataloader factory supporting 'mnist' and 'cifar10'/'cifar'."""
     name = dataset_name.lower()
@@ -547,6 +565,7 @@ def get_federated_dataloaders(
             partition_type=partition_type,
             alpha=alpha,
             classes_per_client=classes_per_client,
+            augment_train=augment_train,
         )
     else:
         raise ValueError(f"Unsupported dataset '{dataset_name}'. Choose 'mnist' or 'cifar10'.")

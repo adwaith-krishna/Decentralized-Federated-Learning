@@ -1,12 +1,25 @@
 [project]
 name = "decentralized-fl-mnist"
 version = "0.1.0"
-description = "Decentralized Federated Learning on MNIST with 50 clients"
+description = "Decentralized Federated Learning on MNIST and CIFAR-10 with 50 clients"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "torch>=2.0.0",
-    "torchvision>=0.15.0",
+    "torch>=2.5.0,<2.7.0",
+    "torchvision>=0.20.0,<0.22.0",
     "numpy>=1.24.0",
     "matplotlib>=3.7.0",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu124"
+url = "https://download.pytorch.org/whl/cu124"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu124", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+]
+torchvision = [
+    { index = "pytorch-cu124", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
 ]

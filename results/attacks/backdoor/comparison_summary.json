@@ -1,0 +1,146 @@
+[
+    {
+        "experiment": "MNIST IID",
+        "dataset": "mnist",
+        "model": "cnn",
+        "partition": "iid",
+        "clean_global_acc": 0.9717142857142858,
+        "attack_global_acc": 0.9758095238095238,
+        "accuracy_drop_pct": -0.40952380952380407,
+        "attack_asr": 0.9538250211327134,
+        "clean_avg_client_acc": 0.9717142857142856,
+        "attack_avg_client_acc": 0.9758095238095238,
+        "attack_best_client": {
+            "client_id": 25,
+            "samples": 210,
+            "test_acc": 0.9952380952380953,
+            "test_loss": 0.026063201016014708
+        },
+        "attack_worst_client": {
+            "client_id": 33,
+            "samples": 210,
+            "test_acc": 0.9476190476190476,
+            "test_loss": 0.14901008691106524
+        }
+    },
+    {
+        "experiment": "MNIST NON_IID",
+        "dataset": "mnist",
+        "model": "cnn",
+        "partition": "non_iid",
+        "clean_global_acc": 0.9749523809523809,
+        "attack_global_acc": 0.9769523809523809,
+        "accuracy_drop_pct": -0.20000000000000018,
+        "attack_asr": 0.9712595097210481,
+        "clean_avg_client_acc": 0.9758912779447454,
+        "attack_avg_client_acc": 0.9767491994300244,
+        "attack_best_client": {
+            "client_id": 14,
+            "samples": 58,
+            "test_acc": 1.0,
+            "test_loss": 0.009951017796993256
+        },
+        "attack_worst_client": {
+            "client_id": 48,
+            "samples": 92,
+            "test_acc": 0.9239130434782609,
+            "test_loss": 0.1842561960220337
+        }
+    },
+    {
+        "experiment": "CIFAR IID",
+        "dataset": "cifar",
+        "model": "cnn",
+        "partition": "iid",
+        "clean_global_acc": 0.6588888888888889,
+        "attack_global_acc": 0.6703333333333333,
+        "accuracy_drop_pct": -1.144444444444448,
+        "attack_asr": 0.9991358024691358,
+        "clean_avg_client_acc": 0.6588888888888889,
+        "attack_avg_client_acc": 0.6703333333333333,
+        "attack_best_client": {
+            "client_id": 38,
+            "samples": 180,
+            "test_acc": 0.7444444444444445,
+            "test_loss": 0.7560256308979458
+        },
+        "attack_worst_client": {
+            "client_id": 7,
+            "samples": 180,
+            "test_acc": 0.5888888888888889,
+            "test_loss": 1.098634531762865
+        }
+    },
+    {
+        "experiment": "CIFAR NON_IID",
+        "dataset": "cifar",
+        "model": "cnn",
+        "partition": "non_iid",
+        "clean_global_acc": 0.5806666666666667,
+        "attack_global_acc": 0.5984444444444444,
+        "accuracy_drop_pct": -1.7777777777777781,
+        "attack_asr": 0.9998765432098765,
+        "clean_avg_client_acc": 0.5759112438454204,
+        "attack_avg_client_acc": 0.5976329045441142,
+        "attack_best_client": {
+            "client_id": 13,
+            "samples": 19,
+            "test_acc": 0.8947368421052632,
+            "test_loss": 0.4559811055660248
+        },
+        "attack_worst_client": {
+            "client_id": 39,
+            "samples": 246,
+            "test_acc": 0.2845528455284553,
+            "test_loss": 1.9737136538435773
+        }
+    },
+    {
+        "experiment": "CIFAR RESNET IID",
+        "dataset": "cifar",
+        "model": "resnet",
+        "partition": "iid",
+        "clean_global_acc": 0.9431111111111111,
+        "attack_global_acc": 0.9405555555555556,
+        "accuracy_drop_pct": 0.2555555555555533,
+        "attack_asr": 1.0,
+        "clean_avg_client_acc": 0.9431111111111111,
+        "attack_avg_client_acc": 0.9406666666666667,
+        "attack_best_client": {
+            "client_id": 41,
+            "samples": 180,
+            "test_acc": 0.9833333333333333,
+            "test_loss": 0.0660182062122557
+        },
+        "attack_worst_client": {
+            "client_id": 28,
+            "samples": 180,
+            "test_acc": 0.9,
+            "test_loss": 0.2653098954094781
+        }
+    },
+    {
+        "experiment": "CIFAR RESNET NON_IID",
+        "dataset": "cifar",
+        "model": "resnet",
+        "partition": "non_iid",
+        "clean_global_acc": 0.8371111111111111,
+        "attack_global_acc": 0.8237777777777778,
+        "accuracy_drop_pct": 1.3333333333333308,
+        "attack_asr": 0.9977777777777778,
+        "clean_avg_client_acc": 0.8261326900745856,
+        "attack_avg_client_acc": 0.8152593550134485,
+        "attack_best_client": {
+            "client_id": 30,
+            "samples": 7,
+            "test_acc": 1.0,
+            "test_loss": 0.3532017767429352
+        },
+        "attack_worst_client": {
+            "client_id": 31,
+            "samples": 31,
+            "test_acc": 0.5161290322580645,
+            "test_loss": 1.181980848312378
+        }
+    }
+]

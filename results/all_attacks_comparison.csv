@@ -1,0 +1,19 @@
+Experiment,Dataset,Model,Partition,Attack,Before_Clean_Global_Acc_Pct,After_Attack_Global_Acc_Pct,Accuracy_Drop_Pct,Before_Clean_Avg_Client_Pct,After_Attack_Avg_Client_Pct,Attack_Best_Client_ID,Attack_Best_Client_Acc_Pct,Attack_Worst_Client_ID,Attack_Worst_Client_Acc_Pct,Backdoor_ASR_Pct
+MNIST IID,MNIST,CNN,IID,"Label Flipping (Symmetric, 20%)",97.17,92.70,4.47,97.17,92.70,18,96.19,37,88.10,
+MNIST IID,MNIST,CNN,IID,"Sign Flipping (scale=5.0, 20%)",97.17,13.71,83.46,97.17,13.71,49,18.57,39,9.52,
+MNIST IID,MNIST,CNN,IID,"Backdoor Trigger (target=0, poison=50%, 20%)",97.17,97.58,-0.41,97.17,97.58,25,99.52,33,94.76,95.38
+MNIST NON_IID,MNIST,CNN,NON_IID,"Label Flipping (Symmetric, 20%)",97.50,96.62,0.88,97.59,96.81,10,100.00,13,91.94,
+MNIST NON_IID,MNIST,CNN,NON_IID,"Sign Flipping (scale=5.0, 20%)",97.50,36.08,61.42,97.59,37.40,3,92.59,26,0.00,
+MNIST NON_IID,MNIST,CNN,NON_IID,"Backdoor Trigger (target=0, poison=50%, 20%)",97.50,97.70,-0.20,97.59,97.67,14,100.00,48,92.39,97.13
+CIFAR IID,CIFAR,CNN,IID,"Label Flipping (Symmetric, 20%)",65.89,58.10,7.79,65.89,58.09,24,68.33,30,50.00,
+CIFAR IID,CIFAR,CNN,IID,"Sign Flipping (scale=5.0, 20%)",65.89,10.06,55.83,65.89,10.06,12,11.67,9,8.33,
+CIFAR IID,CIFAR,CNN,IID,"Backdoor Trigger (target=0, poison=50%, 20%)",65.89,67.03,-1.14,65.89,67.03,38,74.44,7,58.89,99.91
+CIFAR NON_IID,CIFAR,CNN,NON_IID,"Label Flipping (Symmetric, 20%)",58.07,52.89,5.18,57.59,52.38,19,76.60,39,13.41,
+CIFAR NON_IID,CIFAR,CNN,NON_IID,"Sign Flipping (scale=5.0, 20%)",58.07,14.18,43.89,57.59,19.45,27,90.22,26,0.00,
+CIFAR NON_IID,CIFAR,CNN,NON_IID,"Backdoor Trigger (target=0, poison=50%, 20%)",58.07,59.84,-1.78,57.59,59.76,13,89.47,39,28.46,99.99
+CIFAR RESNET IID,CIFAR,RESNET,IID,"Label Flipping (Symmetric, 20%)",94.31,93.68,0.63,94.31,93.68,41,97.22,28,88.33,
+CIFAR RESNET IID,CIFAR,RESNET,IID,"Sign Flipping (scale=5.0, 20%)",94.31,12.22,82.09,94.31,12.22,1,15.00,12,8.89,
+CIFAR RESNET IID,CIFAR,RESNET,IID,"Backdoor Trigger (target=0, poison=50%, 20%)",94.31,94.06,0.26,94.31,94.07,41,98.33,28,90.00,100.00
+CIFAR RESNET NON_IID,CIFAR,RESNET,NON_IID,"Label Flipping (Symmetric, 20%)",83.71,79.80,3.91,82.61,79.64,13,100.00,31,48.39,
+CIFAR RESNET NON_IID,CIFAR,RESNET,NON_IID,"Sign Flipping (scale=5.0, 20%)",83.71,34.09,49.62,82.61,35.37,27,90.22,3,0.00,
+CIFAR RESNET NON_IID,CIFAR,RESNET,NON_IID,"Backdoor Trigger (target=0, poison=50%, 20%)",83.71,82.38,1.33,82.61,81.53,30,100.00,31,51.61,99.78

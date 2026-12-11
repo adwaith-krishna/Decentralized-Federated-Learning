@@ -1,0 +1,7 @@
+experiment,clean_global_acc_pct,attack_global_acc_pct,accuracy_drop_pct,clean_avg_client_acc_pct,attack_avg_client_acc_pct,attack_best_client_id,attack_best_client_acc_pct,attack_worst_client_id,attack_worst_client_acc_pct
+MNIST IID,97.17,13.71,83.46,97.17,13.71,49,18.57,39,9.52
+MNIST NON_IID,97.50,36.08,61.42,97.59,37.40,3,92.59,26,0.00
+CIFAR IID,65.89,10.06,55.83,65.89,10.06,12,11.67,9,8.33
+CIFAR NON_IID,58.07,14.18,43.89,57.59,19.45,27,90.22,26,0.00
+CIFAR RESNET IID,94.31,12.22,82.09,94.31,12.22,1,15.00,12,8.89
+CIFAR RESNET NON_IID,83.71,34.09,49.62,82.61,35.37,27,90.22,3,0.00

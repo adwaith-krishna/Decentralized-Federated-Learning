@@ -40,23 +40,15 @@ venv.bak/
 !.env.example
 
 # PyTorch & Model Checkpoints
-# Allow tracking the final best model checkpoints (~200-350KB)
-checkpoints/*
+# Ignore temporary checkpoints while allowing final best_decentralized_model.pt files
+# (CNN checkpoints: ~0.2 MB each; ResNet-18 checkpoints: ~42.7 MB each)
+checkpoints/**
+!checkpoints/**/
 !checkpoints/best_decentralized_model.pt
-!checkpoints/mnist/
-checkpoints/mnist/*/*
-!checkpoints/mnist/iid/best_decentralized_model.pt
-!checkpoints/mnist/non_iid/best_decentralized_model.pt
-!checkpoints/cifar/
-checkpoints/cifar/*/*
-!checkpoints/cifar/iid/best_decentralized_model.pt
-!checkpoints/cifar/non_iid/best_decentralized_model.pt
-!checkpoints/attacks/
-checkpoints/attacks/*/*/*/*
-!checkpoints/attacks/label_flipping/mnist/iid/best_decentralized_model.pt
-!checkpoints/attacks/label_flipping/mnist/non_iid/best_decentralized_model.pt
-!checkpoints/attacks/label_flipping/cifar/iid/best_decentralized_model.pt
-!checkpoints/attacks/label_flipping/cifar/non_iid/best_decentralized_model.pt
+!checkpoints/mnist/*/best_decentralized_model.pt
+!checkpoints/cifar/*/best_decentralized_model.pt
+!checkpoints/cifar_resnet/*/best_decentralized_model.pt
+!checkpoints/attacks/*/*/*/best_decentralized_model.pt
 
 # Datasets (downloaded automatically if missing)
 Dataset/
