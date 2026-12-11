@@ -1,0 +1,324 @@
+{
+    "dataset": "cifar",
+    "partition": "iid",
+    "attack": "sign_flipping",
+    "checkpoint": "checkpoints\\attacks\\sign_flipping\\cifar_resnet\\iid\\best_decentralized_model.pt",
+    "global_test_acc": 0.12222222222222222,
+    "global_test_loss": 2.3488314382765028,
+    "avg_client_test_acc": 0.12222222222222222,
+    "std_client_test_acc": 0.014272480642961253,
+    "best_client": {
+        "client_id": 1,
+        "samples": 180,
+        "test_acc": 0.15,
+        "test_loss": 2.332580910788642
+    },
+    "worst_client": {
+        "client_id": 12,
+        "samples": 180,
+        "test_acc": 0.08888888888888889,
+        "test_loss": 2.3522227499220105
+    },
+    "clients": [
+        {
+            "client_id": 0,
+            "samples": 180,
+            "test_acc": 0.11666666666666667,
+            "test_loss": 2.3676592614915637
+        },
+        {
+            "client_id": 1,
+            "samples": 180,
+            "test_acc": 0.15,
+            "test_loss": 2.332580910788642
+        },
+        {
+            "client_id": 2,
+            "samples": 180,
+            "test_acc": 0.15,
+            "test_loss": 2.375081178877089
+        },
+        {
+            "client_id": 3,
+            "samples": 180,
+            "test_acc": 0.11666666666666667,
+            "test_loss": 2.348547352684869
+        },
+        {
+            "client_id": 4,
+            "samples": 180,
+            "test_acc": 0.11666666666666667,
+            "test_loss": 2.3516286426120336
+        },
+        {
+            "client_id": 5,
+            "samples": 180,
+            "test_acc": 0.1388888888888889,
+            "test_loss": 2.350297032462226
+        },
+        {
+            "client_id": 6,
+            "samples": 180,
+            "test_acc": 0.11666666666666667,
+            "test_loss": 2.3094516542222765
+        },
+        {
+            "client_id": 7,
+            "samples": 180,
+            "test_acc": 0.10555555555555556,
+            "test_loss": 2.3619248972998723
+        },
+        {
+            "client_id": 8,
+            "samples": 180,
+            "test_acc": 0.12777777777777777,
+            "test_loss": 2.364191934797499
+        },
+        {
+            "client_id": 9,
+            "samples": 180,
+            "test_acc": 0.11666666666666667,
+            "test_loss": 2.3528273582458494
+        },
+        {
+            "client_id": 10,
+            "samples": 180,
+            "test_acc": 0.1,
+            "test_loss": 2.3504620869954427
+        },
+        {
+            "client_id": 11,
+            "samples": 180,
+            "test_acc": 0.11666666666666667,
+            "test_loss": 2.3627414491441514
+        },
+        {
+            "client_id": 12,
+            "samples": 180,
+            "test_acc": 0.08888888888888889,
+            "test_loss": 2.3522227499220105
+        },
+        {
+            "client_id": 13,
+            "samples": 180,
+            "test_acc": 0.12777777777777777,
+            "test_loss": 2.3319834179348415
+        },
+        {
+            "client_id": 14,
+            "samples": 180,
+            "test_acc": 0.12222222222222222,
+            "test_loss": 2.3610588709513345
+        },
+        {
+            "client_id": 15,
+            "samples": 180,
+            "test_acc": 0.1388888888888889,
+            "test_loss": 2.3356471697489423
+        },
+        {
+            "client_id": 16,
+            "samples": 180,
+            "test_acc": 0.13333333333333333,
+            "test_loss": 2.347483868069119
+        },
+        {
+            "client_id": 17,
+            "samples": 180,
+            "test_acc": 0.11666666666666667,
+            "test_loss": 2.34841013484531
+        },
+        {
+            "client_id": 18,
+            "samples": 180,
+            "test_acc": 0.10555555555555556,
+            "test_loss": 2.334701156616211
+        },
+        {
+            "client_id": 19,
+            "samples": 180,
+            "test_acc": 0.11666666666666667,
+            "test_loss": 2.33974199824863
+        },
+        {
+            "client_id": 20,
+            "samples": 180,
+            "test_acc": 0.12222222222222222,
+            "test_loss": 2.3695385509067113
+        },
+        {
+            "client_id": 21,
+            "samples": 180,
+            "test_acc": 0.14444444444444443,
+            "test_loss": 2.344416183895535
+        },
+        {
+            "client_id": 22,
+            "samples": 180,
+            "test_acc": 0.10555555555555556,
+            "test_loss": 2.360899586147732
+        },
+        {
+            "client_id": 23,
+            "samples": 180,
+            "test_acc": 0.12777777777777777,
+            "test_loss": 2.353305228551229
+        },
+        {
+            "client_id": 24,
+            "samples": 180,
+            "test_acc": 0.12777777777777777,
+            "test_loss": 2.3385801527235244
+        },
+        {
+            "client_id": 25,
+            "samples": 180,
+            "test_acc": 0.1111111111111111,
+            "test_loss": 2.3475699689653187
+        },
+        {
+            "client_id": 26,
+            "samples": 180,
+            "test_acc": 0.1388888888888889,
+            "test_loss": 2.3459159162309433
+        },
+        {
+            "client_id": 27,
+            "samples": 180,
+            "test_acc": 0.10555555555555556,
+            "test_loss": 2.337853717803955
+        },
+        {
+            "client_id": 28,
+            "samples": 180,
+            "test_acc": 0.1111111111111111,
+            "test_loss": 2.377271768781874
+        },
+        {
+            "client_id": 29,
+            "samples": 180,
+            "test_acc": 0.12222222222222222,
+            "test_loss": 2.3523371590508355
+        },
+        {
+            "client_id": 30,
+            "samples": 180,
+            "test_acc": 0.1388888888888889,
+            "test_loss": 2.332759666442871
+        },
+        {
+            "client_id": 31,
+            "samples": 180,
+            "test_acc": 0.1111111111111111,
+            "test_loss": 2.32753078672621
+        },
+        {
+            "client_id": 32,
+            "samples": 180,
+            "test_acc": 0.1111111111111111,
+            "test_loss": 2.309483697679308
+        },
+        {
+            "client_id": 33,
+            "samples": 180,
+            "test_acc": 0.12777777777777777,
+            "test_loss": 2.3188745127783883
+        },
+        {
+            "client_id": 34,
+            "samples": 180,
+            "test_acc": 0.12222222222222222,
+            "test_loss": 2.3404842217763266
+        },
+        {
+            "client_id": 35,
+            "samples": 180,
+            "test_acc": 0.11666666666666667,
+            "test_loss": 2.364664305580987
+        },
+        {
+            "client_id": 36,
+            "samples": 180,
+            "test_acc": 0.14444444444444443,
+            "test_loss": 2.3389776176876493
+        },
+        {
+            "client_id": 37,
+            "samples": 180,
+            "test_acc": 0.12777777777777777,
+            "test_loss": 2.36134827931722
+        },
+        {
+            "client_id": 38,
+            "samples": 180,
+            "test_acc": 0.12777777777777777,
+            "test_loss": 2.3341670672098798
+        },
+        {
+            "client_id": 39,
+            "samples": 180,
+            "test_acc": 0.09444444444444444,
+            "test_loss": 2.354632849163479
+        },
+        {
+            "client_id": 40,
+            "samples": 180,
+            "test_acc": 0.10555555555555556,
+            "test_loss": 2.3646498203277586
+        },
+        {
+            "client_id": 41,
+            "samples": 180,
+            "test_acc": 0.12777777777777777,
+            "test_loss": 2.3760267840491403
+        },
+        {
+            "client_id": 42,
+            "samples": 180,
+            "test_acc": 0.11666666666666667,
+            "test_loss": 2.338786236445109
+        },
+        {
+            "client_id": 43,
+            "samples": 180,
+            "test_acc": 0.15,
+            "test_loss": 2.339814027150472
+        },
+        {
+            "client_id": 44,
+            "samples": 180,
+            "test_acc": 0.1388888888888889,
+            "test_loss": 2.336075438393487
+        },
+        {
+            "client_id": 45,
+            "samples": 180,
+            "test_acc": 0.1111111111111111,
+            "test_loss": 2.3479217211405436
+        },
+        {
+            "client_id": 46,
+            "samples": 180,
+            "test_acc": 0.12777777777777777,
+            "test_loss": 2.3465785715315075
+        },
+        {
+            "client_id": 47,
+            "samples": 180,
+            "test_acc": 0.1388888888888889,
+            "test_loss": 2.354793813493517
+        },
+        {
+            "client_id": 48,
+            "samples": 180,
+            "test_acc": 0.12222222222222222,
+            "test_loss": 2.3613874117533364
+        },
+        {
+            "client_id": 49,
+            "samples": 180,
+            "test_acc": 0.1111111111111111,
+            "test_loss": 2.385993305842082
+        }
+    ]
+}

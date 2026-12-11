@@ -1,12 +1,13 @@
 import os
 import time
-from typing import Dict, List, Tuple, Optional
+from typing import Dict, List, Tuple, Optional, Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import torch
 
 from implementation.client import Client
 from implementation.topology import DynamicTopology
 from implementation.aggregation import decentralized_fedavg
+from implementation.attacks import apply_sign_flip
 
 
 class ParallelDecentralizedEngine:
@@ -19,14 +20,24 @@ class ParallelDecentralizedEngine:
         self,
         clients: Dict[int, Client],
         topology: DynamicTopology,
-        max_workers: Optional[int] = None
+        max_workers: Optional[int] = None,
+        attack: str = "none",
+        malicious_clients: Optional[Set[int]] = None,
+        sign_flip_scale: float = 1.0,
     ):
         self.clients = clients
         self.num_clients = len(clients)
         self.topology = topology
+        self.attack = attack
+        self.malicious_clients: Set[int] = set(malicious_clients) if malicious_clients else set()
+        self.sign_flip_scale = float(sign_flip_scale)
 
         # Cap workers cleanly on CPU/CUDA (use 1 GPU worker when offloading large models to avoid cuDNN contention)
         sample_client = next(iter(clients.values()), None)
+        self._trainable_param_keys: Optional[Set[str]] = (
+            {name for name, _ in sample_client.model.named_parameters()}
+            if sample_client is not None else None
+        )
         is_cuda = sample_client is not None and sample_client.device.type == "cuda"
         is_offload = sample_client is not None and getattr(sample_client, "offload_to_cpu", False)
 
@@ -87,13 +98,15 @@ class ParallelDecentralizedEngine:
 
     def parallel_exchange_and_aggregate(
         self,
-        round_num: int
+        round_num: int,
+        pre_train_weights: Optional[Dict[int, Dict[str, torch.Tensor]]] = None,
     ) -> Dict[int, List[int]]:
         """
         1. Obtains the dynamic neighbor graph for round_num.
         2. Gathers current weights from all clients in parallel.
-        3. Aggregates neighbor weights using FedAvg in parallel.
-        4. Updates each client's model weights.
+        3. Applies model-poisoning (if enabled) to malicious clients' shared weights.
+        4. Aggregates neighbor weights using FedAvg in parallel.
+        5. Updates each client's model weights.
 
         Returns:
             round_topology: Dict[client_id, List[neighbor_ids]]
@@ -115,6 +128,25 @@ class ParallelDecentralizedEngine:
             cid, w = future.result()
             current_weights[cid] = w
 
+        # Step 2b: Apply sign-flipping to malicious clients' outgoing neighbor weights
+        shared_weights = dict(current_weights)
+        if self.attack == "sign_flipping" and pre_train_weights:
+            def _poison_worker(cid: int):
+                return cid, apply_sign_flip(
+                    pre_weights=pre_train_weights[cid],
+                    post_weights=current_weights[cid],
+                    scale=self.sign_flip_scale,
+                    param_keys=self._trainable_param_keys,
+                )
+
+            poison_futures = [
+                self._agg_executor.submit(_poison_worker, cid)
+                for cid in pre_train_weights
+            ]
+            for future in as_completed(poison_futures):
+                cid, poisoned = future.result()
+                shared_weights[cid] = poisoned
+
         # Step 3 & 4: Decentralized FedAvg aggregation and weight update in parallel
         sample_counts_map = {
             cid: len(self.clients[cid].train_loader.dataset)
@@ -123,7 +155,7 @@ class ParallelDecentralizedEngine:
 
         def _aggregate_worker(cid: int, client: Client):
             neighbors = round_topology[cid]
-            neighbor_weights = [current_weights[nid] for nid in neighbors]
+            neighbor_weights = [shared_weights[nid] for nid in neighbors]
             counts = [sample_counts_map[cid]] + [sample_counts_map[nid] for nid in neighbors]
             new_weights = decentralized_fedavg(
                 local_weights=current_weights[cid],
@@ -180,11 +212,22 @@ class ParallelDecentralizedEngine:
         """
         t0 = time.time()
 
+        # Snapshot pre-training weights for sign-flipping attackers
+        pre_train_weights: Optional[Dict[int, Dict[str, torch.Tensor]]] = None
+        if self.attack == "sign_flipping" and self.malicious_clients:
+            pre_train_weights = {
+                cid: self.clients[cid].get_weights()
+                for cid in self.malicious_clients
+            }
+
         # 1. Parallel Local Training
         train_results = self.parallel_train(epochs=local_epochs)
 
         # 2. Dynamic Peer Exchange & Aggregation
-        round_topology = self.parallel_exchange_and_aggregate(round_num=round_num)
+        round_topology = self.parallel_exchange_and_aggregate(
+            round_num=round_num,
+            pre_train_weights=pre_train_weights,
+        )
 
         # 3. Parallel Validation Evaluation
         val_results = self.parallel_evaluate(dataset_type="val")

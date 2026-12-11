@@ -38,7 +38,12 @@ from implementation.topology import DynamicTopology
 from implementation.engine import ParallelDecentralizedEngine
 from implementation.early_stopping import EarlyStopping
 from implementation.aggregation import decentralized_fedavg
-from implementation.attacks import select_malicious_clients, poison_client_train_loaders
+from implementation.attacks import (
+    select_malicious_clients,
+    poison_client_train_loaders,
+    poison_backdoor_train_loaders,
+    evaluate_backdoor_asr,
+)
 
 
 def parse_args():
@@ -82,11 +87,14 @@ def parse_args():
         "--attack",
         type=str,
         default="none",
-        choices=["none", "label_flipping"],
-        help="Adversarial attack to apply during training ('none' or 'label_flipping')"
+        choices=["none", "label_flipping", "sign_flipping", "backdoor"],
+        help="Adversarial attack to apply during training ('none', 'label_flipping', 'sign_flipping', or 'backdoor')"
     )
     parser.add_argument("--malicious_ratio", type=float, default=0.2, help="Fraction of malicious clients (default: 0.2 = 10/50)")
     parser.add_argument("--flip_mode", type=str, default="symmetric", choices=["symmetric", "targeted"], help="Label flip strategy")
+    parser.add_argument("--sign_flip_scale", type=float, default=1.0, help="Sign-flipping scale factor lambda (default: 1.0)")
+    parser.add_argument("--target_class", type=int, default=0, help="Target class for backdoor attack (default: 0)")
+    parser.add_argument("--poison_rate", type=float, default=0.5, help="Fraction of samples poisoned per malicious client in backdoor (default: 0.5)")
     parser.add_argument("--attack_seed", type=int, default=42, help="Random seed for selecting malicious clients")
     return parser.parse_args()
 
@@ -189,6 +197,15 @@ def main():
     if args.attack == "label_flipping":
         n_mal = int(round(args.num_clients * args.malicious_ratio))
         attack_desc = f"Label Flipping ({args.flip_mode}, {n_mal}/{args.num_clients} clients = {args.malicious_ratio*100:.0f}%)"
+    elif args.attack == "sign_flipping":
+        n_mal = int(round(args.num_clients * args.malicious_ratio))
+        attack_desc = f"Sign Flipping (scale={args.sign_flip_scale}, {n_mal}/{args.num_clients} clients = {args.malicious_ratio*100:.0f}%)"
+    elif args.attack == "backdoor":
+        n_mal = int(round(args.num_clients * args.malicious_ratio))
+        attack_desc = (
+            f"Backdoor Trigger (target={args.target_class}, poison_rate={args.poison_rate*100:.0f}%, "
+            f"{n_mal}/{args.num_clients} clients = {args.malicious_ratio*100:.0f}%)"
+        )
 
     print("=" * 78)
     print(f"      DECENTRALIZED FEDERATED LEARNING - {dataset_label} EXPERIMENT")
@@ -224,18 +241,36 @@ def main():
     )
 
     malicious_clients = set()
-    if args.attack == "label_flipping":
+    if args.attack != "none":
         malicious_clients = select_malicious_clients(
             num_clients=args.num_clients,
             malicious_ratio=args.malicious_ratio,
             seed=args.attack_seed
         )
-        poisoned_ids = poison_client_train_loaders(
-            client_loaders=client_loaders,
-            malicious_clients=malicious_clients,
-            flip_mode=args.flip_mode,
-        )
-        print(f"      [Attack] Label Flipping ({args.flip_mode}) applied to {len(poisoned_ids)} clients: {poisoned_ids}")
+        if args.attack == "label_flipping":
+            poisoned_ids = poison_client_train_loaders(
+                client_loaders=client_loaders,
+                malicious_clients=malicious_clients,
+                flip_mode=args.flip_mode,
+            )
+            print(f"      [Attack] Label Flipping ({args.flip_mode}) applied to {len(poisoned_ids)} clients: {poisoned_ids}")
+        elif args.attack == "sign_flipping":
+            print(
+                f"      [Attack] Sign Flipping (scale={args.sign_flip_scale}) armed for "
+                f"{len(malicious_clients)} clients: {sorted(malicious_clients)}"
+            )
+        elif args.attack == "backdoor":
+            poisoned_ids = poison_backdoor_train_loaders(
+                client_loaders=client_loaders,
+                malicious_clients=malicious_clients,
+                target_class=args.target_class,
+                poison_rate=args.poison_rate,
+                seed=args.attack_seed,
+            )
+            print(
+                f"      [Attack] Backdoor Trigger (target={args.target_class}, poison_rate={args.poison_rate*100:.0f}%) "
+                f"applied to {len(poisoned_ids)} clients: {poisoned_ids}"
+            )
 
     sample_counts = [len(client_loaders[cid]["train"].dataset) for cid in range(args.num_clients)]
     print(f"      Client train sizes -> min: {min(sample_counts)}, max: {max(sample_counts)}, total: {sum(sample_counts)}")
@@ -269,7 +304,13 @@ def main():
         symmetric=True,
         seed=42
     )
-    engine = ParallelDecentralizedEngine(clients=clients, topology=topology)
+    engine = ParallelDecentralizedEngine(
+        clients=clients,
+        topology=topology,
+        attack=args.attack,
+        malicious_clients=malicious_clients,
+        sign_flip_scale=args.sign_flip_scale,
+    )
     early_stopping = EarlyStopping(
         patience=args.patience,
         min_delta=args.min_delta,
@@ -292,6 +333,9 @@ def main():
         "attack": args.attack,
         "malicious_ratio": args.malicious_ratio if args.attack != "none" else 0.0,
         "flip_mode": args.flip_mode if args.attack == "label_flipping" else None,
+        "sign_flip_scale": args.sign_flip_scale if args.attack == "sign_flipping" else None,
+        "target_class": args.target_class if args.attack == "backdoor" else None,
+        "poison_rate": args.poison_rate if args.attack == "backdoor" else None,
         "malicious_clients": sorted(malicious_clients),
         "alpha": args.alpha if args.partition == "dirichlet" else None,
         "classes_per_client": args.classes_per_client if args.partition == "shards" else None,
@@ -401,6 +445,16 @@ def main():
         in_channels=in_channels, image_size=image_size, model_name=model_key
     )
 
+    backdoor_asr = None
+    asr_samples = 0
+    if args.attack == "backdoor":
+        asr_model = build_model(model_name=model_key, num_classes=10, in_channels=in_channels, image_size=image_size).to(device)
+        asr_model.load_state_dict({k: v.to(device) for k, v in best_weights.items()})
+        backdoor_asr, asr_samples = evaluate_backdoor_asr(
+            asr_model, global_loaders["test"], device, target_class=args.target_class
+        )
+        history["backdoor_asr"] = backdoor_asr
+
     total_test_samples = len(global_loaders["test"].dataset)
     print("=" * 78)
     print("                  FINAL TEST EVALUATION RESULTS")
@@ -419,6 +473,8 @@ def main():
         f"{worst_client['test_acc'] * 100:.2f}% ({worst_client['samples']} samples)"
     )
     print(f"Global Test Accuracy    : {global_test_acc * 100:.2f}% (Loss: {global_test_loss:.4f}) on {total_test_samples:,} samples")
+    if backdoor_asr is not None:
+        print(f"Backdoor Attack ASR     : {backdoor_asr * 100:.2f}% (target={args.target_class}) on {asr_samples:,} non-target samples")
     print(f"Best Model Saved To     : {early_stopping.checkpoint_path}")
     print("=" * 78)
 
@@ -439,6 +495,9 @@ def main():
                 "malicious_clients": sorted(malicious_clients),
                 "global_test_acc": global_test_acc,
                 "avg_client_test_acc": avg_test_acc,
+                "backdoor_asr": backdoor_asr,
+                "target_class": args.target_class if args.attack == "backdoor" else None,
+                "poison_rate": args.poison_rate if args.attack == "backdoor" else None,
                 "best_client": best_client,
                 "worst_client": worst_client,
                 "clients": per_client_test,

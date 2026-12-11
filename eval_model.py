@@ -23,6 +23,7 @@ if PROJECT_ROOT not in sys.path:
 
 from implementation.model import build_model
 from implementation.dataset import get_federated_dataloaders
+from implementation.attacks import evaluate_backdoor_asr
 
 
 def _evaluate_loader(model, data_loader, criterion, device):
@@ -56,6 +57,7 @@ def evaluate_saved_model(
     attack: str = "none",
     model_name: str = "cnn",
     save_json: bool = True,
+    target_class: int = 0,
 ):
     if not os.path.exists(checkpoint_path):
         print(f"Error: Model checkpoint not found at {checkpoint_path}")
@@ -136,11 +138,20 @@ def evaluate_saved_model(
         model, global_loaders["test"], criterion, device
     )
 
+    backdoor_asr = None
+    asr_samples = 0
+    if attack == "backdoor":
+        backdoor_asr, asr_samples = evaluate_backdoor_asr(
+            model, global_loaders["test"], device, target_class=target_class
+        )
+
     print("\n" + "=" * 72)
     print("                   TEST SET SUMMARY")
     print("=" * 72)
     print(f"Total Test Samples       : {total_samples:,}")
     print(f"Global Test Accuracy     : {global_acc * 100:.2f}% (Loss: {global_loss:.4f})")
+    if backdoor_asr is not None:
+        print(f"Backdoor Attack ASR      : {backdoor_asr * 100:.2f}% (target={target_class}) on {asr_samples:,} non-target samples")
     print(f"Avg Client Test Accuracy : {avg_client_acc * 100:.2f}% (Std: {std_client_acc * 100:.2f}%)")
     print(
         f"Best Client              : Client {best_client['client_id']} -> "
@@ -160,6 +171,8 @@ def evaluate_saved_model(
         "checkpoint": checkpoint_path,
         "global_test_acc": global_acc,
         "global_test_loss": global_loss,
+        "backdoor_asr": backdoor_asr,
+        "target_class": target_class if attack == "backdoor" else None,
         "avg_client_test_acc": avg_client_acc,
         "std_client_test_acc": std_client_acc,
         "best_client": best_client,
@@ -209,7 +222,7 @@ def resolve_checkpoint(dataset_key: str, partition: str, attack: str = "none", m
     return ckpt
 
 
-def run_attack_comparison(attack: str = "label_flipping", alpha: float = 0.1, classes_per_client: int = 2):
+def run_attack_comparison(attack: str = "label_flipping", alpha: float = 0.1, classes_per_client: int = 2, target_class: int = 0):
     """Compares Clean Baseline vs. Attack accuracy across all saved setups and saves chart + CSV/JSON."""
     import matplotlib.pyplot as plt
 
@@ -236,7 +249,8 @@ def run_attack_comparison(attack: str = "label_flipping", alpha: float = 0.1, cl
         )
         atk_res = evaluate_saved_model(
             atk_ckpt, dataset_name=ds, partition=part, alpha=alpha,
-            classes_per_client=classes_per_client, attack=attack, model_name=mdl, save_json=True
+            classes_per_client=classes_per_client, attack=attack, model_name=mdl, save_json=True,
+            target_class=target_class,
         )
         drop_pct = (clean_res["global_test_acc"] - atk_res["global_test_acc"]) * 100.0
         exp_label = f"{ds.upper()} {'RESNET ' if mdl != 'cnn' else ''}{part.upper()}"
@@ -248,6 +262,7 @@ def run_attack_comparison(attack: str = "label_flipping", alpha: float = 0.1, cl
             "clean_global_acc": clean_res["global_test_acc"],
             "attack_global_acc": atk_res["global_test_acc"],
             "accuracy_drop_pct": drop_pct,
+            "attack_asr": atk_res.get("backdoor_asr"),
             "clean_avg_client_acc": clean_res["avg_client_test_acc"],
             "attack_avg_client_acc": atk_res["avg_client_test_acc"],
             "attack_best_client": atk_res["best_client"],
@@ -258,21 +273,23 @@ def run_attack_comparison(attack: str = "label_flipping", alpha: float = 0.1, cl
         print("No paired clean + attack checkpoints found yet.")
         return
 
-    print("\n" + "=" * 94)
+    print("\n" + "=" * 98)
     print(f"        BASELINE (CLEAN) vs. {attack.upper()} ATTACK ACCURACY COMPARISON")
-    print("=" * 94)
+    print("=" * 98)
+    asr_col = f" | {'Attack ASR':<10}" if attack == "backdoor" else ""
     print(
         f"{'Experiment':<24} | {'Clean Global':<12} | {'Attack Global':<13} | "
-        f"{'Acc Drop':<10} | {'Attack Avg Client':<17}"
+        f"{'Acc Drop':<10} | {'Attack Avg Client':<17}{asr_col}"
     )
-    print("-" * 94)
+    print("-" * 98)
     for r in rows:
+        asr_val = f" | {r['attack_asr']*100:<9.2f}%" if (attack == "backdoor" and r["attack_asr"] is not None) else ""
         print(
             f"{r['experiment']:<24} | {r['clean_global_acc']*100:<11.2f}% | "
             f"{r['attack_global_acc']*100:<12.2f}% | {r['accuracy_drop_pct']:>+8.2f}% | "
-            f"{r['attack_avg_client_acc']*100:<16.2f}%"
+            f"{r['attack_avg_client_acc']*100:<16.2f}%{asr_val}"
         )
-    print("=" * 94)
+    print("=" * 98)
 
     out_dir = os.path.join("results", "attacks", attack)
     os.makedirs(out_dir, exist_ok=True)
@@ -313,7 +330,7 @@ def run_attack_comparison(attack: str = "label_flipping", alpha: float = 0.1, cl
     b1 = plt.bar(x - width / 2, clean_vals, width, label="Clean Baseline")
     b2 = plt.bar(x + width / 2, atk_vals, width, label=f"{attack.replace('_', ' ').title()} (20% Malicious)")
     plt.ylabel("Global Test Accuracy (%)")
-    plt.title("Decentralized FL Accuracy: Clean Baseline vs. Label Flipping Attack")
+    plt.title(f"Decentralized FL Accuracy: Clean Baseline vs. {attack.replace('_', ' ').title()} Attack")
     plt.xticks(x, labels)
     plt.ylim(0, 108)
     plt.grid(axis="y", alpha=0.3)
@@ -336,7 +353,8 @@ if __name__ == "__main__":
     parser.add_argument("--partition", type=str, default="iid", choices=["iid", "non_iid", "dirichlet", "shards"])
     parser.add_argument("--alpha", type=float, default=0.1, help="Dirichlet alpha for Non-IID evaluation")
     parser.add_argument("--classes_per_client", type=int, default=2, help="Classes per client for shards")
-    parser.add_argument("--attack", type=str, default="none", choices=["none", "label_flipping"])
+    parser.add_argument("--attack", type=str, default="none", choices=["none", "label_flipping", "sign_flipping", "backdoor"])
+    parser.add_argument("--target_class", type=int, default=0, help="Target class for backdoor ASR evaluation")
     parser.add_argument("--checkpoint", type=str, default=None, help="Explicit checkpoint path")
     parser.add_argument("--all", action="store_true", help="Evaluate all 4 saved setups (MNIST & CIFAR-10, IID & Non-IID)")
     parser.add_argument("--compare", action="store_true", help="Compare Clean Baseline vs. Attack across all 4 setups")
@@ -344,7 +362,7 @@ if __name__ == "__main__":
 
     if args.compare:
         atk_mode = "label_flipping" if args.attack == "none" else args.attack
-        run_attack_comparison(attack=atk_mode, alpha=args.alpha, classes_per_client=args.classes_per_client)
+        run_attack_comparison(attack=atk_mode, alpha=args.alpha, classes_per_client=args.classes_per_client, target_class=args.target_class)
     elif args.all:
         configs = [
             ("mnist", "iid"),
@@ -459,4 +477,5 @@ if __name__ == "__main__":
             classes_per_client=args.classes_per_client,
             attack=args.attack,
             model_name=args.model,
+            target_class=args.target_class,
         )
